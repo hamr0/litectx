@@ -11,6 +11,10 @@ All notable changes to this project are documented here, following
 
 - `litectx.context.md`: the `writeGate` docs warn that bareguard ≥ 0.40 has closed defaults — a Gate without `"memory.write"` in `tools.allowlist` (and no `humanChannel`) denies every `remember()` with `WriteDeniedError`.
 
+### Internal (validation — `poc/` + CI; not part of the shipped package)
+
+- `poc/write-gate-emitter-poc.mjs`: the F5 redact check now tests litectx's own `WriteAudit` (ships no secret patterns; a host redactor keeps a secret out of the audit line) instead of assuming bareguard's `redact()` has no built-in patterns — it has had `sk-`/`Bearer` defaults since bareguard 0.10.0. 14/14 against bareguard 0.41.0.
+
 ## [0.43.1] - 2026-11-23
 
 ### Docs
