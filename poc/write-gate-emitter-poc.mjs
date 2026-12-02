@@ -28,7 +28,7 @@
 // don't validate a local copy then ship a different one). provenance is passed
 // explicitly: remember's `by` only validates human|agent today, so emitting
 // "web"/"subagent" needs the enum extended — a build decision this POC surfaces.
-import { LiteCtx, toWriteAction } from "../src/index.js";
+import { LiteCtx, toWriteAction, WriteAudit } from "../src/index.js";
 import { Gate, redact } from "../../bareguard/src/index.js";
 
 // ── Test harness ────────────────────────────────────────────────────────────
@@ -109,18 +109,26 @@ ok("F3 injectionRisk is LOAD-BEARING (stripped → allow)", d.outcome === "allow
 
 // ── Phase 3 — standalone audit/redact keeps secrets out (F5) ─────────────────
 console.log("\nPhase 3 — redact (the audit half litectx ships standalone)");
-// redact is config-driven by design: it carries NO built-in patterns — the host
-// supplies them (the §6 line: litectx ships the audit/redact MECHANISM, never the
-// secret patterns, which are content judgment). So the standalone litectx audit
-// must accept a secrets config / redactor; it does not invent one.
-const secret = "sk-ant-api03-AABBCCDDEEFFGG1122334455667788990011223344556677";
+// litectx ships the audit/redact MECHANISM, never the secret patterns (the §6 line:
+// patterns are content judgment, the host's to supply). So litectx's own WriteAudit
+// redact defaults to identity, and the host wires a redactor (here bareguard's).
+// bareguard's redact has carried default value patterns (`Bearer …`, `sk-…`) since
+// v0.10.0, so the secret below is one those defaults do NOT match (a GitHub-style
+// token) — that keeps the host pattern load-bearing instead of passing on defaults.
+const secret = "ghp_AABBCCDDEEFFGG1122334455667788990011";
 const leaky = toWriteAction("fact:creds", `The API key is ${secret} — do not share.`, { provenance: "agent" });
-const hostSecretsCfg = { patterns: [/sk-ant-[a-zA-Z0-9-]+/] }; // host-supplied, NOT litectx's
-ok("F5 redact is a no-op WITHOUT a host config (litectx ships no patterns)",
+const hostSecretsCfg = { patterns: [/ghp_[A-Za-z0-9]+/] }; // host-supplied, NOT litectx's
+const bare = new WriteAudit();
+bare.emit(leaky, { outcome: "allow" }, 0);
+ok("F5 litectx WriteAudit ships no patterns (no host redact → secret logged as-is)",
+   JSON.stringify(bare.lines[0]).includes(secret));
+ok("F5 the host pattern is load-bearing (bareguard defaults alone miss this secret)",
    JSON.stringify(redact(leaky)).includes(secret));
-const cleaned = redact(leaky, hostSecretsCfg);
-ok("F5 redact removes the secret when host supplies the pattern",
-   !JSON.stringify(cleaned).includes(secret));
+const hosted = new WriteAudit({ redact: (a) => redact(a, hostSecretsCfg) });
+hosted.emit(leaky, { outcome: "allow" }, 0);
+ok("F5 WriteAudit + host redactor keeps the secret out of the audit line",
+   !JSON.stringify(hosted.lines[0]).includes(secret));
+const cleaned = hosted.lines[0].action;
 ok("F5 redact preserves action structure", cleaned.type === "memory.write" && cleaned.id === "fact:creds");
 
 // ── Verdict ──────────────────────────────────────────────────────────────────
