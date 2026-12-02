@@ -5,6 +5,12 @@ All notable changes to this project are documented here, following
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [Unreleased]
+
+### Docs
+
+- `litectx.context.md`: the `writeGate` docs warn that bareguard ≥ 0.40 has closed defaults — a Gate without `"memory.write"` in `tools.allowlist` (and no `humanChannel`) denies every `remember()` with `WriteDeniedError`.
+
 ## [0.43.1] - 2026-11-23
 
 ### Docs
