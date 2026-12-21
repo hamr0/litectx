@@ -397,6 +397,12 @@ function calleeName(fnNode) {
   }
 }
 
+// the callee sub-node of a call-type node: `function` for a call, `constructor` for a JS/TS
+// `new Foo()` (new_expression has no `function` field).
+function calleeNode(n) {
+  return n.childForFieldName(n.type === "new_expression" ? "constructor" : "function");
+}
+
 // nearest enclosing def-node name for a call site (its caller symbol), or null at module top level.
 function enclosingDef(node, defTypes) {
   for (let p = node.parent; p; p = p.parent) {
@@ -434,7 +440,7 @@ export async function analyzeBody(format, body) {
     let complexity = 1; // the single base path through the symbol
     (function walk(n) {
       if (callT.has(n.type)) {
-        const nm = calleeName(n.childForFieldName("function"));
+        const nm = calleeName(calleeNode(n));
         if (nm) calls.push(nm);
       }
       if (branchT.has(n.type)) complexity++;
@@ -471,7 +477,7 @@ export async function callSitesOf(format, body, name) {
     /** @type {{ line: number, enclosing: string|null }[]} */
     const out = [];
     (function walk(n) {
-      if (callT.has(n.type) && calleeName(n.childForFieldName("function")) === name) {
+      if (callT.has(n.type) && calleeName(calleeNode(n)) === name) {
         out.push({ line: n.startPosition.row, enclosing: enclosingDef(n, defT) });
       } else if (decoT.has(n.type)) {
         // a bare `@name` / `@a.name` decorator APPLIES (= calls) `name` at decoration time. Skip the

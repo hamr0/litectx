@@ -268,3 +268,22 @@ test("rgSpawnFailed fires ONLY when rg never ran — not exit 1, a crash, or an 
   assert.equal(rgSpawnFailed({ signal: "SIGKILL" }), false, "ran then killed by signal → not a spawn failure");
   assert.equal(rgSpawnFailed(undefined), false, "no error object → not a spawn failure");
 });
+
+// ---- `new Foo()` is a call site (JS/TS): a class only ever constructed was 227 mentions, 0 confirmed ----
+test("a class only constructed with `new` has CONFIRMED callers (js + ts), incl. `new ns.Foo()`", async () => {
+  const root = mkdtempSync(join(tmpdir(), "litectx-new-"));
+  writeFileSync(join(root, "foo.js"), "export class Widget {\n  constructor(n) {\n    this.n = n;\n  }\n}\n");
+  writeFileSync(
+    join(root, "use.js"),
+    ['import { Widget } from "./foo.js";', "import * as ns from \"./foo.js\";", "export function a() {", "  return new Widget(1);", "}", "export function b() {", "  return new ns.Widget(2);", "}", ""].join("\n")
+  );
+  writeFileSync(join(root, "use.ts"), 'import { Widget } from "./foo.js";\nexport function c(): Widget {\n  return new Widget(3);\n}\n');
+  const ctx = new LiteCtx({ root, dbPath: ":memory:" });
+  await ctx.index();
+  const r = await ctx.impact("Widget");
+  ctx.close();
+  rmSync(root, { recursive: true, force: true });
+  assert.ok(r);
+  assert.equal(r.confirmed, 3, "three `new Widget(...)` sites, none of them a call_expression");
+  assert.deepEqual(r.callers.map((c) => c.symbol).sort(), ["a", "b", "c"]);
+});
