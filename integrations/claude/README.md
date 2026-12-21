@@ -3,8 +3,9 @@
 Two **Claude-Code-specific** hooks, plus a note on registering the **generic** MCP server. All
 opt-in — nothing in the library depends on any of this.
 
-- `pre-edit-impact.mjs` — **Claude-only** `PreToolUse:Edit` hook. Before an edit, it finds the
-  enclosing symbol and surfaces litectx `impact()` (callers, reference count, low/med/high risk
+- `pre-edit-impact.mjs` — **Claude-only** `PreToolUse` hook (`Edit`, `MultiEdit`, `Write`). Before an edit, it finds the
+  enclosing symbol (for `Write` over an existing file: the symbols the new content changes or
+  removes, up to 3) and surfaces litectx `impact()` (callers, reference count, low/med/high risk
   bucket) as `additionalContext`. LSP-free; never blocks the edit. Emits Claude Code's
   `hookSpecificOutput` shape, so it is specific to Claude Code.
 - `warm-index.sh` — **Claude-only** `SessionStart` hook. Incrementally re-indexes the current repo
@@ -17,7 +18,7 @@ because registering it is how you'd use litectx tools from Claude Code.
 ## Easy path: `litectx setup`
 
 `litectx setup` does everything below in one step: registers the MCP server (user scope, through
-the `claude` CLI), and adds the `SessionStart` and `PreToolUse:Edit` hooks to `~/.claude/settings.json`
+the `claude` CLI), and adds the `SessionStart` and `PreToolUse` (`Edit|MultiEdit|Write`) hooks to `~/.claude/settings.json`
 (a `.bak-<timestamp>` copy is written first; other settings are untouched; running it again changes
 nothing, and a moved install is updated in place). `litectx setup --remove` takes litectx's entries out
 again; `litectx status` shows what is wired. Run from a git checkout, `setup` will not point Claude at your working tree: it offers to use the installed `litectx` found on PATH (or refuses and says to `npm i -g litectx`); pass `--dev` to wire the checkout on purpose. `--remove` works from anywhere. The manual steps below are the alternative.
@@ -43,7 +44,7 @@ Point `~/.claude/settings.json` at your checkout (absolute paths required):
 {
   "hooks": {
     "PreToolUse": [
-      { "matcher": "Edit", "hooks": [
+      { "matcher": "Edit|MultiEdit|Write", "hooks": [
         { "type": "command", "command": "node /ABS/PATH/litectx/integrations/claude/pre-edit-impact.mjs" }
       ] }
     ],

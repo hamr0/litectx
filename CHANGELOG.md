@@ -14,6 +14,10 @@ All notable changes to this project are documented here, following
 
 ### Added
 
+- `impact()`: `importedBy` — repo-relative files that import the symbol (called or not, incl. via a barrel alias), sorted, def file excluded. CLI prints `imported-by` lines; the MCP tool returns it in the result.
+- `impact(symbol, { file })` / `litectx impact <symbol> --file <path>` / MCP `file`: assess one of several same-name definitions. Callers stay name-based (never dropped); a hedge names the other definitions. Several definitions without `file` get the same kind of hedge.
+- `impact()`: a hedge names files that failed to parse during caller confirmation (`N file(s) couldn't be parsed (…) — their mentions are counted but calls not confirmed`). `refCount`, `mentions` and `risk` unchanged.
+- Pre-edit hook (`integrations/claude/pre-edit-impact.mjs`) also runs on `MultiEdit` (each edit's enclosing symbol) and `Write` over an existing file (symbols it changes or removes, up to 3, highest blast radius first); `litectx setup` now installs the matcher `Edit|MultiEdit|Write` and upgrades an older `Edit`-only entry in place (a group shared with another hook is split, leaving that hook's matcher untouched). `litectx status` label updated.
 - `impact()`: mentions in docs/config files with no code grammar (`.md`) are labelled "N in docs (.md)" instead of "not classified (… confirm cap or unreadable)", and count as noise (no hedge beside confirmed callers). `refCount`, `mentions`, `risk` unchanged.
 - `impact()`: one hedge now explains mentions that are counted but not confirmed as calls, by kind (`5 passed as a value, 4 import, 3 string key (+40 in comments/strings)`), also when other callers were confirmed. `refCount`, `mentions` and `risk` are unchanged.
 
