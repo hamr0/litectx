@@ -177,10 +177,13 @@ export async function computeImpact(store, root, include, symbol) {
   const kinds = {};
   // mentions we could not classify: files past the cap, unreadable, or unparsable
   let unclassified = candidateFiles.slice(CONFIRM_FILE_CAP).reduce((n, [, f]) => n + f.positions.length, 0);
+  // mentions in indexed files with no code grammar (.md, .json, ...): prose/config, not a call site
+  const docs = { n: 0, exts: new Set() };
   for (const [rel, { abs, positions }] of confirmFiles) {
     const lang = langForExt(extname(rel).toLowerCase());
     if (!lang) {
-      unclassified += positions.length;
+      docs.n += positions.length;
+      docs.exts.add(extname(rel).toLowerCase());
       continue;
     }
     let body;
@@ -220,7 +223,7 @@ export async function computeImpact(store, root, include, symbol) {
   // ---- §7.2 safety net: never a silent "isolated" ----
   // Mentions the confirm pass did not bind are counted in refCount (over-count, safe) — say WHAT they
   // are, also when other callers WERE confirmed (else 28/200 sampled risk buckets rose silently).
-  const hedge = unconfirmedHedge(kinds, unclassified, confirmed);
+  const hedge = unconfirmedHedge(kinds, unclassified, confirmed, docs);
   if (hedge) hedges.push(hedge);
   if (refCount === 0) {
     // The only dangerous act is a false "isolated". Hedge every such verdict (§7.2). Note: a string
@@ -253,16 +256,17 @@ export async function computeImpact(store, root, include, symbol) {
  * @param {Record<string, number>} kinds  unconfirmed mentions by kind
  * @param {number} unclassified           mentions in files we could not classify (cap / unreadable)
  * @param {number} confirmed
+ * @param {{ n: number, exts: Set<string> }} docs  mentions in files with no code grammar (docs/config); noise, like comments
  * @returns {string|null}
  */
-function unconfirmedHedge(kinds, unclassified, confirmed) {
+function unconfirmedHedge(kinds, unclassified, confirmed, docs) {
   let noise = 0;
   let actionable = 0;
   for (const [k, c] of Object.entries(kinds)) {
     if (NOISE_KINDS.has(k)) noise += c;
     else actionable += c;
   }
-  const total = noise + actionable + unclassified;
+  const total = noise + docs.n + actionable + unclassified;
   if (total === 0) return null;
   if (actionable === 0 && unclassified === 0 && confirmed > 0) return null; // only comments/strings
   const parts = Object.keys(KIND_LABELS)
@@ -272,7 +276,10 @@ function unconfirmedHedge(kinds, unclassified, confirmed) {
   for (const k of Object.keys(kinds)) if (!NOISE_KINDS.has(k) && !(k in KIND_LABELS)) parts.push(`${kinds[k]} ${k}`);
   if (unclassified) parts.push(`${unclassified} not classified (beyond the ${CONFIRM_FILE_CAP}-file confirm cap or unreadable)`);
   let detail = parts.join(", ");
-  if (noise) detail += `${detail ? " " : ""}${actionable + unclassified ? "(+" : "(all "}${noise} in comments/strings)`;
+  const tail = [];
+  if (noise) tail.push(`${noise} in comments/strings`);
+  if (docs.n) tail.push(`${docs.n} in docs (${[...docs.exts].sort().join(" ")})`);
+  if (tail.length) detail += `${detail ? " " : ""}${actionable + unclassified ? "(+" : "(all "}${tail.join(", ")})`;
   return `${total} mention(s) couldn't be confirmed as calls: ${detail} — counted, not dropped (§7.2)`;
 }
 

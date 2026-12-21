@@ -14,6 +14,7 @@ All notable changes to this project are documented here, following
 
 ### Added
 
+- `impact()`: mentions in docs/config files with no code grammar (`.md`) are labelled "N in docs (.md)" instead of "not classified (… confirm cap or unreadable)", and count as noise (no hedge beside confirmed callers). `refCount`, `mentions`, `risk` unchanged.
 - `impact()`: one hedge now explains mentions that are counted but not confirmed as calls, by kind (`5 passed as a value, 4 import, 3 string key (+40 in comments/strings)`), also when other callers were confirmed. `refCount`, `mentions` and `risk` are unchanged.
 
 ### Docs

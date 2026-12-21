@@ -99,3 +99,22 @@ test("kinds never change the over-count: refCount / risk / mentions are exactly 
   assert.equal(r.refCount, 3);
   assert.equal(r.risk, "medium");
 });
+
+test("mentions in .md docs are labelled as docs — never 'not classified' / confirm cap — and don't hedge beside callers", async () => {
+  const code = {
+    "lib.js": LIB,
+    "use.js": ["export function run() {", "  return target();", "}"],
+    "README.md": ["Call `target` first.", "", "The target function is documented here."],
+  };
+  const quiet = await impactOf(code, "target");
+  assert.equal(quiet.confirmed, 1);
+  assert.equal(quiet.mentions, 3, "1 call + 2 doc lines still counted (over-count stays)");
+  assert.equal(hedgeOf(quiet), undefined, "docs mentions beside a confirmed caller are noise");
+  // nothing confirmed: the hedge fires and says docs, not the cap
+  const lonely = await impactOf({ ...code, "use.js": ["export const x = 1;"] }, "target");
+  assert.equal(lonely.confirmed, 0);
+  const h = hedgeOf(lonely);
+  assert.ok(h, "never a silent verdict");
+  assert.match(h, /2 in docs \(\.md\)/);
+  assert.doesNotMatch(h, /not classified|confirm cap/);
+});

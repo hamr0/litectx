@@ -637,8 +637,9 @@ dangerous (a false "isolated → safe" breaks hidden consumers). So:
   5 passed as a value, 4 import, 3 string key (+40 in comments/strings)`. It also fires when other
   callers *were* confirmed (so a risk bucket raised by callbacks, imports or string keys is
   explainable), but stays quiet when the only extras are comments/strings. Explanatory only:
-  `refCount`, `mentions` and `risk` are unchanged. Past the 300-file confirm cap, or in an unparsable
-  file, mentions are reported as "not classified". JS/TS `new Foo()` counts as a confirmed call of
+  `refCount`, `mentions` and `risk` are unchanged. Mentions in indexed files with no code grammar (`.md`, config) are
+  reported as "N in docs (.md)" and treated like comment/string noise; only mentions past the 300-file
+  confirm cap or in an unreadable/unparsable file are "not classified". JS/TS `new Foo()` counts as a confirmed call of
   `Foo` (like `Foo()`).
 - **Renamed barrel / path-alias re-exports are resolved** (slice 5b). A symbol reached only as a
   renamed re-export — `export { default as Panel } from "./impl"`, imported via a tsconfig `paths`
