@@ -1,0 +1,141 @@
+// Mention classifier for impact() — "what IS this `rg -w` hit that tree-sitter did not confirm as a
+// call?" Every name occurrence the confirm pass leaves unbound is classified from its syntax-tree
+// position into a KIND, so impact can say WHY a mention is counted (an import, a callback passed as a
+// value, a string key…) instead of leaving it silent. Explanatory only: it never changes refCount or
+// the risk bucket (over-count stays, §7.2). Pure node-inspection, no I/O; ported from the
+// poc/caller-kinds-poc.mjs classifier (200-symbol sample over 4 repos) with its two known
+// misclassifications fixed (CJS `require` destructuring → import; regex / template fragments → noise).
+
+/** Kinds that are NOT code uses — text that merely contains the name. Summarised, not itemised. */
+export const NOISE_KINDS = new Set(["comment", "docstring", "string_text"]);
+
+/** Human label per ACTIONABLE kind, in the order the hedge lists them (most change-relevant first). */
+export const KIND_LABELS = {
+  value_ref: "passed as a value",
+  import: "import",
+  export: "export",
+  string_key: "string key",
+  construct: "constructed",
+  receiver: "used as a receiver",
+  type_ref: "type reference",
+  inherit: "inherited from",
+  decorator_use: "decorator",
+  alias: "aliased",
+  attr_write: "attribute write",
+  prop_key: "property key",
+  kwarg_name: "keyword argument name",
+  binding: "rebinding / shadowing",
+  definition: "other definition",
+  call: "call not bound",
+  member_call: "member call not bound",
+  other: "other",
+};
+
+const STRING_LITERAL = new Set(["string", "template_string", "concatenated_string"]);
+// leaf node types that hold literal TEXT (never an identifier use) — a name found here is noise
+const TEXT_LEAF = new Set(["regex_pattern", "regex_flags", "string_fragment", "string_content", "escape_sequence", "string_start", "string_end", "hash_bang_line"]);
+const KEYWORD_TOKEN = new Set(["get", "set", "static", "async"]); // accessor/modifier keywords that equal a symbol name
+const IMPORT_T = new Set(["import_statement", "import_from_statement", "import_specifier", "import_clause", "namespace_import", "aliased_import", "future_import_statement", "named_imports", "import_alias"]);
+const EXPORT_T = new Set(["export_specifier", "export_clause"]);
+const DEF_T = new Set(["function_declaration", "method_definition", "class_declaration", "function_definition", "class_definition", "interface_declaration", "type_alias_declaration", "abstract_class_declaration", "method_signature", "abstract_method_signature", "public_field_definition", "property_signature", "enum_declaration", "function_signature", "generator_function_declaration", "function_expression"]);
+const PARAM_T = new Set(["required_parameter", "optional_parameter", "typed_parameter", "default_parameter", "typed_default_parameter", "formal_parameters", "parameters", "lambda_parameters", "list_splat_pattern", "dictionary_splat_pattern", "rest_pattern", "assignment_pattern"]);
+const FN_VALUE_T = new Set(["arrow_function", "function_expression", "function", "lambda", "generator_function"]);
+const ASSIGN_T = new Set(["assignment_expression", "assignment", "augmented_assignment_expression", "augmented_assignment"]);
+// a node whose child is a bare identifier used AS A VALUE (read, passed, returned, compared…)
+const VALUE_CTX = new Set(["arguments", "argument_list", "array", "list", "tuple", "set", "return_statement", "yield", "yield_expression", "await_expression", "await", "pair", "dictionary", "object", "spread_element", "list_splat", "dictionary_splat", "binary_expression", "binary_operator", "boolean_operator", "comparison_operator", "unary_expression", "not_operator", "ternary_expression", "conditional_expression", "parenthesized_expression", "arrow_function", "lambda", "expression_statement", "if_statement", "while_statement", "return", "keyword_argument", "assignment_expression", "assignment", "variable_declarator", "augmented_assignment_expression", "augmented_assignment", "subscript_expression", "subscript", "as_expression", "satisfies_expression", "non_null_expression", "type_assertion", "typeof_expression", "template_substitution", "interpolation", "for_statement", "for_in_statement", "switch_statement", "switch_case", "with_item", "with_statement", "decorator", "export_statement", "sequence_expression", "new_expression", "call", "call_expression", "assert_statement", "raise_statement", "throw_statement", "delete_statement", "else_clause", "elif_clause", "case_clause", "match_statement", "if_clause", "for_in_clause", "list_comprehension", "generator_expression", "set_comprehension", "dictionary_comprehension", "slice", "named_expression", "program", "module", "statement_block", "block", "class_body", "type_arguments", "member_expression", "attribute"]);
+
+const same = (a, b) => !!a && !!b && a.id === b.id;
+const isStatementEdge = (t) => /statement$|declaration$|^block$|^program$|^module$/.test(t);
+
+// `require("x")`, `require("x").y`, `await require…` — the right-hand side of a CJS import binding
+function isRequireValue(v) {
+  if (!v) return false;
+  if (v.type === "call_expression") return v.childForFieldName("function")?.text === "require";
+  if (v.type === "member_expression") return isRequireValue(v.childForFieldName("object"));
+  if (v.type === "await_expression") return isRequireValue(v.namedChild(0));
+  return false;
+}
+
+/**
+ * Classify one unconfirmed mention.
+ * @param {any} n       tree-sitter node covering the matched name
+ * @param {string} name the symbol
+ * @param {string} fmt  "py" | "js" | "ts"
+ * @returns {string}    a key of {@link KIND_LABELS}, or one of {@link NOISE_KINDS}
+ */
+export function classifyMention(n, name, fmt) {
+  // 1. comment / string text
+  let strNode = null;
+  for (let p = n; p; p = p.parent) {
+    if (/comment/.test(p.type) || p.type === "hash_bang_line") return "comment";
+    if (p.type === "template_substitution" || p.type === "interpolation") break; // code inside `${…}` — not text
+    if (!strNode && STRING_LITERAL.has(p.type)) strNode = p;
+  }
+  if (strNode) {
+    const inner = strNode.text.replace(/^[rRbBuUfF]{0,2}("""|'''|"|'|`)/, "").replace(/("""|'''|"|'|`)$/, "").trim();
+    const par = strNode.parent;
+    if (fmt === "py" && par?.type === "expression_statement" && (par.parent?.type === "module" || par.parent?.type === "block") && same(par.parent.namedChild(0), par)) return "docstring";
+    // a whole-literal match is a name used as a KEY (dispatch table, event name, reflection) — actionable
+    return inner === name ? "string_key" : "string_text";
+  }
+  if (TEXT_LEAF.has(n.type)) return "string_text"; // regex literal / template fragment: text, not a use
+  if (n.text !== name) return "other";
+  if (KEYWORD_TOKEN.has(n.type) && n.parent?.type === "method_definition") return "string_text"; // `get`/`set` keyword, not the symbol
+
+  const p = n.parent;
+  const pt = p?.type;
+  // 2. imports / re-exports (incl. CJS `const {X} = require(…)` / `const X = require(…)`)
+  let child = null;
+  for (let a = n; a; child = a, a = a.parent) {
+    if (IMPORT_T.has(a.type)) return "import";
+    if (EXPORT_T.has(a.type)) return "export";
+    if (a.type === "export_statement" && a.childForFieldName("source")) return "export";
+    // reached the declarator through its NAME side (not through the require(…) arguments)
+    if (a.type === "variable_declarator" && same(a.childForFieldName("name"), child) && isRequireValue(a.childForFieldName("value"))) return "import";
+    if (isStatementEdge(a.type)) break;
+  }
+  // 3. types
+  if (n.type === "type_identifier") return "type_ref";
+  for (let a = n; a; a = a.parent) {
+    if (a.type === "type" || a.type === "type_annotation" || a.type === "type_arguments" || a.type === "type_parameters") return "type_ref";
+    if (isStatementEdge(a.type)) break;
+  }
+  // 4. inheritance
+  if (pt === "class_heritage" || pt === "extends_clause" || pt === "implements_clause" || (pt === "argument_list" && p.parent?.type === "class_definition" && same(p.parent.childForFieldName("superclasses"), p))) return "inherit";
+  // 5. a bare `@name` that the confirm pass did not bind
+  if (pt === "decorator") return "decorator_use";
+  // 6. declarations / bindings
+  if (pt && DEF_T.has(pt) && same(p.childForFieldName("name"), n)) return "definition";
+  if (pt === "variable_declarator") {
+    if (same(p.childForFieldName("name"), n)) return FN_VALUE_T.has(p.childForFieldName("value")?.type) ? "definition" : "binding";
+    return "alias";
+  }
+  if (pt && PARAM_T.has(pt)) return same(p.childForFieldName("value"), n) ? "value_ref" : "binding";
+  if (pt === "pair" && same(p.childForFieldName("key"), n)) return "prop_key";
+  if (n.type === "shorthand_property_identifier") return "value_ref"; // `{ foo }`
+  if (n.type === "shorthand_property_identifier_pattern") return "binding"; // `const { foo } = obj`
+  if (pt === "keyword_argument" && same(p.childForFieldName("name"), n)) return "kwarg_name";
+  if ((pt === "for_statement" || pt === "for_in_statement" || pt === "for_in_clause") && same(p.childForFieldName("left"), n)) return "binding";
+  // 7. the name is the property of a member access (`obj.foo`)
+  if ((pt === "member_expression" && same(p.childForFieldName("property"), n)) || (pt === "attribute" && same(p.childForFieldName("attribute"), n))) {
+    const q = p.parent;
+    const qt = q?.type;
+    if ((qt === "call_expression" || qt === "call") && same(q.childForFieldName("function"), p)) return "member_call";
+    if (qt === "new_expression") return "construct";
+    if (ASSIGN_T.has(qt) && same(q.childForFieldName("left"), p)) return "attr_write";
+    if ((ASSIGN_T.has(qt) || qt === "variable_declarator") && same(q.childForFieldName("right") ?? q.childForFieldName("value"), p)) return "alias";
+    return "value_ref";
+  }
+  // 8. the name is the receiver of a member access (`Foo.bar`)
+  if ((pt === "member_expression" && same(p.childForFieldName("object"), n)) || (pt === "attribute" && same(p.childForFieldName("object"), n))) return "receiver";
+  // 9. calls / construction
+  if ((pt === "call_expression" || pt === "call") && same(p.childForFieldName("function"), n)) return "call";
+  if (pt === "new_expression" && same(p.childForFieldName("constructor"), n)) return "construct";
+  // 10. assignment sides
+  if (ASSIGN_T.has(pt)) {
+    if (same(p.childForFieldName("left"), n)) return "binding";
+    if (same(p.childForFieldName("right"), n)) return "alias";
+  }
+  if (pt && VALUE_CTX.has(pt)) return "value_ref"; // incl. argument lists: a callback handed over
+  return "other";
+}

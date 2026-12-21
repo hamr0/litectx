@@ -10,6 +10,7 @@
 
 import { fileURLToPath } from "node:url";
 import { LANGDEFS, langForExt } from "./langdef.js";
+import { classifyMention } from "./mentions.js";
 import { dirname, join, extname } from "node:path";
 import Parser from "web-tree-sitter";
 
@@ -452,6 +453,38 @@ export async function analyzeBody(format, body) {
   }
 }
 
+// the confirm walk shared by callSitesOf / callSitesAndMentions: every call-type node (and bare
+// decorator) that applies `name`, plus the ids of those nodes (to tell a mention that IS inside a
+// confirmed site — e.g. a multi-line call — from one that is not). `ids` maps node id → the callee
+// span [start, end), so only the callee text itself counts as "bound" (an argument that happens to
+// repeat the name is a separate mention).
+function confirmWalk(tree, lang, name) {
+  const callT = new Set(lang.callTypes);
+  const defT = new Set(lang.defTypes);
+  const decoT = new Set(lang.decoratorTypes ?? []);
+  /** @type {{ line: number, enclosing: string|null }[]} */
+  const sites = [];
+  /** @type {Map<number, [number, number]>} */
+  const ids = new Map();
+  (function walk(n) {
+    if (callT.has(n.type) && calleeName(calleeNode(n)) === name) {
+      sites.push({ line: n.startPosition.row, enclosing: enclosingDef(n, defT) });
+      const c = calleeNode(n);
+      ids.set(n.id, [c.startIndex, c.endIndex]);
+    } else if (decoT.has(n.type)) {
+      // a bare `@name` / `@a.name` decorator APPLIES (= calls) `name` at decoration time. Skip the
+      // `@name(...)` form — its child is a call node already counted by the branch above (no double).
+      const expr = n.namedChild(0);
+      if (expr && !callT.has(expr.type) && calleeName(expr) === name) {
+        sites.push({ line: n.startPosition.row, enclosing: enclosingDef(n, defT) });
+        ids.set(n.id, [expr.startIndex, expr.endIndex]);
+      }
+    }
+    for (let i = 0; i < n.namedChildCount; i++) walk(n.namedChild(i));
+  })(tree.rootNode);
+  return { sites, ids };
+}
+
 /**
  * Confirmed call sites of `name` in a file body: every place `name` is actually CALLED (not merely
  * mentioned in a comment/string), with the enclosing caller symbol. This is the tree-sitter
@@ -471,27 +504,56 @@ export async function callSitesOf(format, body, name) {
     return [];
   }
   try {
-    const callT = new Set(lang.callTypes);
-    const defT = new Set(lang.defTypes);
-    const decoT = new Set(lang.decoratorTypes ?? []);
-    /** @type {{ line: number, enclosing: string|null }[]} */
-    const out = [];
-    (function walk(n) {
-      if (callT.has(n.type) && calleeName(calleeNode(n)) === name) {
-        out.push({ line: n.startPosition.row, enclosing: enclosingDef(n, defT) });
-      } else if (decoT.has(n.type)) {
-        // a bare `@name` / `@a.name` decorator APPLIES (= calls) `name` at decoration time. Skip the
-        // `@name(...)` form — its child is a call node already counted by the branch above (no double).
-        const expr = n.namedChild(0);
-        if (expr && !callT.has(expr.type) && calleeName(expr) === name) {
-          out.push({ line: n.startPosition.row, enclosing: enclosingDef(n, defT) });
-        }
-      }
-      for (let i = 0; i < n.namedChildCount; i++) walk(n.namedChild(i));
-    })(tree.rootNode);
-    return out;
+    return confirmWalk(tree, lang, name).sites;
   } finally {
     tree.delete(); // WASM-heap tree: free it (not GC'd)
+  }
+}
+
+/**
+ * {@link callSitesOf} plus a KIND breakdown of the mentions it did NOT confirm, from the SAME parse.
+ * `mentions` are the `rg -w` occurrences in this file (`row` 0-based, `col` = UTF-16 offset in the
+ * line); each one that is not inside a confirmed call site is classified (see ./mentions.js) and
+ * counted in `kinds`. Parse failure → `kinds: null` (the caller reports those as unclassified).
+ * @param {string} format
+ * @param {string} body
+ * @param {string} name
+ * @param {{ row: number, col: number }[]} mentions
+ * @returns {Promise<{ sites: { line: number, enclosing: string|null }[], kinds: Record<string, number> | null }>}
+ */
+export async function callSitesAndMentions(format, body, name, mentions) {
+  const lang = LANGDEFS[format];
+  if (!lang) return { sites: [], kinds: null };
+  let tree;
+  try {
+    tree = (await parserFor(lang)).parse(body);
+  } catch {
+    return { sites: [], kinds: null };
+  }
+  try {
+    const { sites, ids } = confirmWalk(tree, lang, name);
+    const lineStart = [0];
+    for (let i = 0; i < body.length; i++) if (body.charCodeAt(i) === 10) lineStart.push(i + 1);
+    /** @type {Record<string, number>} */
+    const kinds = {};
+    for (const m of mentions) {
+      if (m.row >= lineStart.length) continue;
+      const idx = lineStart[m.row] + m.col;
+      const node = tree.rootNode.descendantForIndex(idx, idx + name.length);
+      if (!node) continue;
+      let covered = false; // inside a confirmed call/decorator (e.g. the name on a continuation line)
+      for (let p = node; p && !covered; p = p.parent) {
+        const span = ids.get(p.id);
+        if (span && idx >= span[0] && idx < span[1]) covered = true;
+        else if (/statement$|declaration$/.test(p.type)) break;
+      }
+      if (covered) continue;
+      const k = classifyMention(node, name, format);
+      kinds[k] = (kinds[k] ?? 0) + 1;
+    }
+    return { sites, kinds };
+  } finally {
+    tree.delete();
   }
 }
 

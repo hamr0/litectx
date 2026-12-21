@@ -13,7 +13,8 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { basename, join, relative, extname } from "node:path";
 import { langForExt } from "./langdef.js";
-import { analyzeBody, callSitesOf, reExportsOf, importBindingsOf } from "./chunker.js";
+import { analyzeBody, callSitesOf, callSitesAndMentions, reExportsOf, importBindingsOf } from "./chunker.js";
+import { NOISE_KINDS, KIND_LABELS } from "./mentions.js";
 import { loadTsPaths, specResolvesTo } from "./tsalias.js";
 
 /**
@@ -150,14 +151,17 @@ export async function computeImpact(store, root, include, symbol) {
   // ---- callers: rg -w sweep → tree-sitter confirm (§7.1 called-by) ----
   const matches = rgWordMatches(symbol, root, include); // [{ rel, abs, line, count }]
   let mentions = 0;
-  /** @type {Map<string, { abs: string, lines: number[] }>} */
+  /** @type {Map<string, { abs: string, lines: number[], positions: { row: number, col: number }[] }>} */
   const byFile = new Map();
   for (const m of matches) {
     if (inOwnDef(m.rel, m.line)) continue; // the definition itself is not a usage
     mentions += m.count;
+    const positions = m.cols.map((col) => ({ row: m.line, col }));
     const e = byFile.get(m.rel);
-    if (e) e.lines.push(m.line);
-    else byFile.set(m.rel, { abs: m.abs, lines: [m.line] });
+    if (e) {
+      e.lines.push(m.line);
+      e.positions.push(...positions);
+    } else byFile.set(m.rel, { abs: m.abs, lines: [m.line], positions });
   }
 
   /** @type {Caller[]} */
@@ -168,16 +172,28 @@ export async function computeImpact(store, root, include, symbol) {
   if (candidateFiles.length > CONFIRM_FILE_CAP) {
     hedges.push(`caller list capped at ${CONFIRM_FILE_CAP} files (${candidateFiles.length} mention it); the risk count is the exact mention floor and is not capped`);
   }
-  for (const [rel, { abs }] of confirmFiles) {
+  // unconfirmed mentions, by syntactic kind (explanatory only — refCount/risk never read this)
+  /** @type {Record<string, number>} */
+  const kinds = {};
+  // mentions we could not classify: files past the cap, unreadable, or unparsable
+  let unclassified = candidateFiles.slice(CONFIRM_FILE_CAP).reduce((n, [, f]) => n + f.positions.length, 0);
+  for (const [rel, { abs, positions }] of confirmFiles) {
     const lang = langForExt(extname(rel).toLowerCase());
-    if (!lang) continue;
+    if (!lang) {
+      unclassified += positions.length;
+      continue;
+    }
     let body;
     try {
       body = readFileSync(abs, "utf8");
     } catch {
+      unclassified += positions.length;
       continue;
     }
-    for (const site of await callSitesOf(lang.format, body, symbol)) {
+    const r = await callSitesAndMentions(lang.format, body, symbol, positions);
+    if (r.kinds) for (const [k, c] of Object.entries(r.kinds)) kinds[k] = (kinds[k] ?? 0) + c;
+    else unclassified += positions.length;
+    for (const site of r.sites) {
       if (inOwnDef(rel, site.line)) continue; // self-recursion isn't an external consumer
       callers.push({ path: rel, line: site.line, symbol: site.enclosing });
     }
@@ -202,9 +218,10 @@ export async function computeImpact(store, root, include, symbol) {
   }
 
   // ---- §7.2 safety net: never a silent "isolated" ----
-  if (confirmed === 0 && mentions > 0) {
-    hedges.push(`${mentions} text mention(s) couldn't be confirmed as calls (comments / strings / dynamic) — counted, not dropped (§7.2)`);
-  }
+  // Mentions the confirm pass did not bind are counted in refCount (over-count, safe) — say WHAT they
+  // are, also when other callers WERE confirmed (else 28/200 sampled risk buckets rose silently).
+  const hedge = unconfirmedHedge(kinds, unclassified, confirmed);
+  if (hedge) hedges.push(hedge);
   if (refCount === 0) {
     // The only dangerous act is a false "isolated". Hedge every such verdict (§7.2). Note: a string
     // mention (reflection / dynamic dispatch) would already make `mentions > 0`, so reaching here
@@ -230,16 +247,46 @@ export async function computeImpact(store, root, include, symbol) {
 }
 
 /**
+ * The one hedge explaining mentions that are counted but not confirmed as calls, or null when there is
+ * nothing to say (every mention confirmed, or only comment/string text beside confirmed callers).
+ * Still fires when NOTHING was confirmed, so a mention-only symbol never reads as a clean silence.
+ * @param {Record<string, number>} kinds  unconfirmed mentions by kind
+ * @param {number} unclassified           mentions in files we could not classify (cap / unreadable)
+ * @param {number} confirmed
+ * @returns {string|null}
+ */
+function unconfirmedHedge(kinds, unclassified, confirmed) {
+  let noise = 0;
+  let actionable = 0;
+  for (const [k, c] of Object.entries(kinds)) {
+    if (NOISE_KINDS.has(k)) noise += c;
+    else actionable += c;
+  }
+  const total = noise + actionable + unclassified;
+  if (total === 0) return null;
+  if (actionable === 0 && unclassified === 0 && confirmed > 0) return null; // only comments/strings
+  const parts = Object.keys(KIND_LABELS)
+    .filter((k) => kinds[k])
+    .map((k) => `${kinds[k]} ${KIND_LABELS[k]}`);
+  // kinds not in the label table (defensive: a new kind must never vanish from the count)
+  for (const k of Object.keys(kinds)) if (!NOISE_KINDS.has(k) && !(k in KIND_LABELS)) parts.push(`${kinds[k]} ${k}`);
+  if (unclassified) parts.push(`${unclassified} not classified (beyond the ${CONFIRM_FILE_CAP}-file confirm cap or unreadable)`);
+  let detail = parts.join(", ");
+  if (noise) detail += `${detail ? " " : ""}${actionable + unclassified ? "(+" : "(all "}${noise} in comments/strings)`;
+  return `${total} mention(s) couldn't be confirmed as calls: ${detail} — counted, not dropped (§7.2)`;
+}
+
+/**
  * `rg -F -w --json` for whole-word occurrences of `name`, scoped to the indexed extensions.
  * @param {string} name
  * @param {string} root
  * @param {string[]} include
- * @returns {{ rel: string, abs: string, line: number, count: number }[]}
+ * @returns {{ rel: string, abs: string, line: number, count: number, cols: number[] }[]}
  */
 function rgWordMatches(name, root, include) {
   const globs = include.flatMap((e) => ["-g", `*${e}`]);
   const out = runRg(["--json", "-F", "-w", ...globs, "--", name, root], 128 * 1024 * 1024);
-  /** @type {{ rel: string, abs: string, line: number, count: number }[]} */
+  /** @type {{ rel: string, abs: string, line: number, count: number, cols: number[] }[]} */
   const res = [];
   for (const line of out.split("\n")) {
     if (!line) continue;
@@ -251,11 +298,15 @@ function rgWordMatches(name, root, include) {
     }
     if (ev.type !== "match") continue;
     const abs = ev.data.path.text;
+    // rg reports each match's BYTE offset in the line; tree-sitter indexes UTF-16 — convert
+    const lineText = ev.data.lines?.text ?? "";
+    const cols = (ev.data.submatches || []).map((/** @type {{ start: number }} */ sm) => Buffer.from(lineText).subarray(0, sm.start).toString().length);
     res.push({
       rel: relative(root, abs),
       abs,
       line: ev.data.line_number - 1,
       count: (ev.data.submatches || []).length || 1,
+      cols: cols.length ? cols : [0],
     });
   }
   return res;
