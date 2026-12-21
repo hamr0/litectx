@@ -18,7 +18,7 @@ function hookSpecs(pkg = pkgDir()) {
   const dir = join(pkg, "integrations", "claude");
   return [
     { event: "SessionStart", matcher: "", file: "warm-index.sh", script: join(dir, "warm-index.sh"), command: q(join(dir, "warm-index.sh")) },
-    { event: "PreToolUse", matcher: "Edit", file: "pre-edit-impact.mjs", script: join(dir, "pre-edit-impact.mjs"), command: `node ${q(join(dir, "pre-edit-impact.mjs"))}` },
+    { event: "PreToolUse", matcher: "Edit|MultiEdit|Write", file: "pre-edit-impact.mjs", script: join(dir, "pre-edit-impact.mjs"), command: `node ${q(join(dir, "pre-edit-impact.mjs"))}` },
   ];
 }
 
@@ -109,8 +109,15 @@ function addHooks(s, pkg) {
         if (seen) {
           hs.splice(i--, 1); // a duplicate litectx entry
           changed = true;
+        } else if (sp.matcher && groups[gi].matcher !== sp.matcher && hs.length > 1) {
+          hs.splice(i--, 1); // an older matcher shared with someone else's hook: move ours to a group of its own (below)
+          changed = true;
         } else {
           seen = true;
+          if (sp.matcher && groups[gi].matcher !== sp.matcher) {
+            groups[gi].matcher = sp.matcher; // ours alone in an older-matcher group (e.g. "Edit"): widen it
+            changed = true;
+          }
           if (hs[i].command !== sp.command) {
             hs[i].command = sp.command; // same entry, new install path
             changed = true;

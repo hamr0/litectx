@@ -141,7 +141,7 @@ export async function statusLines(path) {
     bold("Claude:"),
     `  MCP registered: ${y(c.mcp)}`,
     `  warm-index hook (SessionStart): ${y(c.warm)}`,
-    `  pre-edit impact hook (PreToolUse:Edit): ${y(c.preEdit)}`,
+    `  pre-edit impact hook (PreToolUse:Edit|MultiEdit|Write): ${y(c.preEdit)}`,
     ...(c.mcp && c.warm && c.preEdit ? [] : [`  → run ${cyan("litectx setup")} to wire them`]),
   ];
 }
