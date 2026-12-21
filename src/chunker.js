@@ -72,6 +72,16 @@ function fileChunk(body) {
 async function chunkCode(lang, body) {
   const parser = await parserFor(lang);
   const tree = parser.parse(body);
+  try {
+    return chunkTree(lang, body, tree);
+  } finally {
+    tree.delete(); // free the WASM-heap tree: GC does not reach it (an unfreed tree per parse aborts the runtime)
+  }
+}
+
+// the chunk + import extraction over an already-parsed tree; returns plain data only (no node refs),
+// so the caller may free the tree as soon as this returns.
+function chunkTree(lang, body, tree) {
   const lines = body.split("\n");
   const defs = collectDefs(tree.rootNode, lang.defTypes, []);
 
@@ -275,18 +285,27 @@ function firstDef(node, defTypes) {
 // whatever text was parsed. A METHOD chunk (`  foo() {…}`, `    def m(self):`) can't parse standalone
 // — `method_definition` is only valid inside a class — so on a miss we re-parse inside a synthetic
 // class wrapper and descend past it. `offset` maps the wrapped node's indices back onto `body`.
+// Returns the parsed `trees` too: the def node is only valid until its tree is deleted, so the caller
+// frees them (WASM-heap memory) once it has read what it needs.
 function locateDef(parser, lang, format, body) {
   const defTypes = new Set(lang.defTypes);
-  let def = firstDef(parser.parse(body).rootNode, defTypes);
-  if (def) return { def, offset: 0 };
+  const tree = parser.parse(body);
+  let def = firstDef(tree.rootNode, defTypes);
+  if (def) return { def, offset: 0, trees: [tree] };
   // retry wrapped — Python is indentation-sensitive but a method chunk keeps its indent, so a bare
   // `class ɵW:` header makes it a valid suite; JS/TS take a brace block.
   const pre = format === "py" ? "class ɵW:\n" : "class ɵW {\n";
   const wrapped = format === "py" ? pre + body : pre + body + "\n}";
-  const wrapper = firstDef(parser.parse(wrapped).rootNode, defTypes); // the synthetic class
+  const wtree = parser.parse(wrapped);
+  const wrapper = firstDef(wtree.rootNode, defTypes); // the synthetic class
   const inner = wrapper && wrapper.childForFieldName("body");
   def = inner ? firstDef(inner, defTypes) : null;
-  return def ? { def, offset: pre.length } : null;
+  if (!def) {
+    tree.delete();
+    wtree.delete();
+    return null;
+  }
+  return { def, offset: pre.length, trees: [tree, wtree] };
 }
 
 /**
@@ -314,6 +333,15 @@ export async function signatureOf(format, body) {
     return null;
   }
   if (!located) return null;
+  try {
+    return signatureFromDef(located, format, body);
+  } finally {
+    for (const t of located.trees) t.delete(); // WASM-heap trees are not GC'd; free once the strings are read
+  }
+}
+
+// read the signature out of a located def; returns plain strings only (no node refs).
+function signatureFromDef(located, format, body) {
   const { def, offset } = located;
   const name = def.childForFieldName("name")?.text ?? null;
   const bodyField = def.childForFieldName("body");
@@ -398,20 +426,24 @@ export async function analyzeBody(format, body) {
   } catch {
     return { calls: [], complexity: 0 };
   }
-  const callT = new Set(lang.callTypes);
-  const branchT = new Set(lang.branchTypes);
-  /** @type {string[]} */
-  const calls = [];
-  let complexity = 1; // the single base path through the symbol
-  (function walk(n) {
-    if (callT.has(n.type)) {
-      const nm = calleeName(n.childForFieldName("function"));
-      if (nm) calls.push(nm);
-    }
-    if (branchT.has(n.type)) complexity++;
-    for (let i = 0; i < n.namedChildCount; i++) walk(n.namedChild(i));
-  })(tree.rootNode);
-  return { calls, complexity };
+  try {
+    const callT = new Set(lang.callTypes);
+    const branchT = new Set(lang.branchTypes);
+    /** @type {string[]} */
+    const calls = [];
+    let complexity = 1; // the single base path through the symbol
+    (function walk(n) {
+      if (callT.has(n.type)) {
+        const nm = calleeName(n.childForFieldName("function"));
+        if (nm) calls.push(nm);
+      }
+      if (branchT.has(n.type)) complexity++;
+      for (let i = 0; i < n.namedChildCount; i++) walk(n.namedChild(i));
+    })(tree.rootNode);
+    return { calls, complexity };
+  } finally {
+    tree.delete(); // WASM-heap tree: free it (not GC'd)
+  }
 }
 
 /**
@@ -432,25 +464,29 @@ export async function callSitesOf(format, body, name) {
   } catch {
     return [];
   }
-  const callT = new Set(lang.callTypes);
-  const defT = new Set(lang.defTypes);
-  const decoT = new Set(lang.decoratorTypes ?? []);
-  /** @type {{ line: number, enclosing: string|null }[]} */
-  const out = [];
-  (function walk(n) {
-    if (callT.has(n.type) && calleeName(n.childForFieldName("function")) === name) {
-      out.push({ line: n.startPosition.row, enclosing: enclosingDef(n, defT) });
-    } else if (decoT.has(n.type)) {
-      // a bare `@name` / `@a.name` decorator APPLIES (= calls) `name` at decoration time. Skip the
-      // `@name(...)` form — its child is a call node already counted by the branch above (no double).
-      const expr = n.namedChild(0);
-      if (expr && !callT.has(expr.type) && calleeName(expr) === name) {
+  try {
+    const callT = new Set(lang.callTypes);
+    const defT = new Set(lang.defTypes);
+    const decoT = new Set(lang.decoratorTypes ?? []);
+    /** @type {{ line: number, enclosing: string|null }[]} */
+    const out = [];
+    (function walk(n) {
+      if (callT.has(n.type) && calleeName(n.childForFieldName("function")) === name) {
         out.push({ line: n.startPosition.row, enclosing: enclosingDef(n, defT) });
+      } else if (decoT.has(n.type)) {
+        // a bare `@name` / `@a.name` decorator APPLIES (= calls) `name` at decoration time. Skip the
+        // `@name(...)` form — its child is a call node already counted by the branch above (no double).
+        const expr = n.namedChild(0);
+        if (expr && !callT.has(expr.type) && calleeName(expr) === name) {
+          out.push({ line: n.startPosition.row, enclosing: enclosingDef(n, defT) });
+        }
       }
-    }
-    for (let i = 0; i < n.namedChildCount; i++) walk(n.namedChild(i));
-  })(tree.rootNode);
-  return out;
+      for (let i = 0; i < n.namedChildCount; i++) walk(n.namedChild(i));
+    })(tree.rootNode);
+    return out;
+  } finally {
+    tree.delete(); // WASM-heap tree: free it (not GC'd)
+  }
 }
 
 // ---- impact slice 5b: barrel re-export / import bindings (the renamed-alias under-count, §7.2) ----
@@ -479,29 +515,33 @@ export async function reExportsOf(format, body) {
   } catch {
     return [];
   }
-  /** @type {{ local: string, exported: string, source: string }[]} */
-  const out = [];
-  (function walk(n) {
-    if (n.type === "export_statement") {
-      const source = esImportSource(n); // the `from "…"` string — present iff this re-exports
-      if (source) {
-        for (let i = 0; i < n.namedChildCount; i++) {
-          const clause = n.namedChild(i);
-          if (clause.type !== "export_clause") continue;
-          for (let j = 0; j < clause.namedChildCount; j++) {
-            const spec = clause.namedChild(j);
-            if (spec.type !== "export_specifier") continue;
-            const name = spec.childForFieldName("name");
-            if (!name) continue;
-            const alias = spec.childForFieldName("alias");
-            out.push({ local: name.text, exported: alias ? alias.text : name.text, source });
+  try {
+    /** @type {{ local: string, exported: string, source: string }[]} */
+    const out = [];
+    (function walk(n) {
+      if (n.type === "export_statement") {
+        const source = esImportSource(n); // the `from "…"` string — present iff this re-exports
+        if (source) {
+          for (let i = 0; i < n.namedChildCount; i++) {
+            const clause = n.namedChild(i);
+            if (clause.type !== "export_clause") continue;
+            for (let j = 0; j < clause.namedChildCount; j++) {
+              const spec = clause.namedChild(j);
+              if (spec.type !== "export_specifier") continue;
+              const name = spec.childForFieldName("name");
+              if (!name) continue;
+              const alias = spec.childForFieldName("alias");
+              out.push({ local: name.text, exported: alias ? alias.text : name.text, source });
+            }
           }
         }
       }
-    }
-    for (let i = 0; i < n.namedChildCount; i++) walk(n.namedChild(i));
-  })(tree.rootNode);
-  return out;
+      for (let i = 0; i < n.namedChildCount; i++) walk(n.namedChild(i));
+    })(tree.rootNode);
+    return out;
+  } finally {
+    tree.delete(); // WASM-heap tree: free it (not GC'd)
+  }
 }
 
 /**
@@ -522,24 +562,28 @@ export async function importBindingsOf(format, body) {
   } catch {
     return [];
   }
-  /** @type {{ imported: string, source: string }[]} */
-  const out = [];
-  (function walk(n) {
-    if (n.type === "import_statement") {
-      const source = esImportSource(n);
-      if (source) {
-        (function scan(m) {
-          if (m.type === "import_specifier") {
-            const name = m.childForFieldName("name"); // external name, before any `as local`
-            if (name) out.push({ imported: name.text, source });
-          } else if (m.type === "identifier" && m.parent && m.parent.type === "import_clause") {
-            out.push({ imported: "default", source }); // `import D from "s"`
-          }
-          for (let i = 0; i < m.namedChildCount; i++) scan(m.namedChild(i));
-        })(n);
+  try {
+    /** @type {{ imported: string, source: string }[]} */
+    const out = [];
+    (function walk(n) {
+      if (n.type === "import_statement") {
+        const source = esImportSource(n);
+        if (source) {
+          (function scan(m) {
+            if (m.type === "import_specifier") {
+              const name = m.childForFieldName("name"); // external name, before any `as local`
+              if (name) out.push({ imported: name.text, source });
+            } else if (m.type === "identifier" && m.parent && m.parent.type === "import_clause") {
+              out.push({ imported: "default", source }); // `import D from "s"`
+            }
+            for (let i = 0; i < m.namedChildCount; i++) scan(m.namedChild(i));
+          })(n);
+        }
       }
-    }
-    for (let i = 0; i < n.namedChildCount; i++) walk(n.namedChild(i));
-  })(tree.rootNode);
-  return out;
+      for (let i = 0; i < n.namedChildCount; i++) walk(n.namedChild(i));
+    })(tree.rootNode);
+    return out;
+  } finally {
+    tree.delete(); // WASM-heap tree: free it (not GC'd)
+  }
 }
