@@ -114,6 +114,7 @@ export function riskBucket(n) {
  * @property {"low"|"medium"|"high"} risk
  * @property {number} complexity  cyclomatic-ish (max over defs)
  * @property {Caller[]} callers   confirmed call sites (may be capped — see hedges)
+ * @property {string[]} importedBy repo-relative files that import it (incl. via a barrel alias), never the def file; unique, sorted
  * @property {string[]} callees   intra-repo names this symbol calls (unique)
  * @property {string[]} hedges    §7.2 safety caveats; never a silent "isolated"
  */
@@ -167,6 +168,8 @@ export async function computeImpact(store, root, include, symbol) {
   /** @type {Caller[]} */
   const callers = [];
   const hedges = [];
+  /** @type {Set<string>} files that import `symbol` (an `import` mention, or reached via a barrel alias) */
+  const importers = new Set();
   const candidateFiles = [...byFile.entries()];
   const confirmFiles = candidateFiles.slice(0, CONFIRM_FILE_CAP);
   if (candidateFiles.length > CONFIRM_FILE_CAP) {
@@ -196,6 +199,7 @@ export async function computeImpact(store, root, include, symbol) {
     const r = await callSitesAndMentions(lang.format, body, symbol, positions);
     if (r.kinds) for (const [k, c] of Object.entries(r.kinds)) kinds[k] = (kinds[k] ?? 0) + c;
     else unclassified += positions.length;
+    if (r.kinds?.import) importers.add(rel);
     for (const site of r.sites) {
       if (inOwnDef(rel, site.line)) continue; // self-recursion isn't an external consumer
       callers.push({ path: rel, line: site.line, symbol: site.enclosing });
@@ -205,7 +209,7 @@ export async function computeImpact(store, root, include, symbol) {
   // ---- §7.2 slice 5b: callers that reach `symbol` under a re-exported alias (barrel + path
   // alias). A name-only sweep can't see these — the crux false-isolation mode. Adds callers only
   // (over-count safe); attributes each to the alias it travelled under. ----
-  const aliasCalls = await aliasCallers(root, include, symbol, defs, inOwnDef);
+  const aliasCalls = await aliasCallers(root, include, symbol, defs, inOwnDef, importers);
   for (const c of aliasCalls) callers.push(c);
 
   const confirmed = callers.length;
@@ -244,6 +248,7 @@ export async function computeImpact(store, root, include, symbol) {
     risk,
     complexity,
     callers,
+    importedBy: [...importers].filter((p) => !defs.some((d) => d.path === p)).sort(),
     callees: [...callees].sort(),
     hedges,
   };
@@ -332,9 +337,10 @@ function rgWordMatches(name, root, include) {
  * @param {string} symbol
  * @param {{ path: string, format: string, body: string }[]} defs
  * @param {(relPath: string, line: number) => boolean} inOwnDef
+ * @param {Set<string>} importers  filled with the barrels and the files importing the alias from them
  * @returns {Promise<Caller[]>}
  */
-async function aliasCallers(root, include, symbol, defs, inOwnDef) {
+async function aliasCallers(root, include, symbol, defs, inOwnDef, importers) {
   const jsDefs = defs.filter((d) => d.format === "js" || d.format === "ts");
   if (!jsDefs.length) return []; // `export … from` is a JS/TS construct; Python has no analogue here
   const tsPaths = loadTsPaths(root);
@@ -386,6 +392,7 @@ async function aliasCallers(root, include, symbol, defs, inOwnDef) {
         (b) => b.imported === name && specResolvesTo(rel, b.source, barrel, tsPaths)
       );
       if (!importsAlias) continue; // a same-named symbol NOT imported from the barrel — not ours
+      importers.add(rel).add(barrel);
       for (const site of await callSitesOf(fmt, body, name)) {
         if (inOwnDef(rel, site.line)) continue;
         const key = `${rel}:${site.line}`;

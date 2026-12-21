@@ -54,6 +54,7 @@ test("a renamed DEFAULT export reached via barrel + path alias is not isolated (
     const callerPaths = r.callers.map((c) => c.path);
     assert.ok(callerPaths.includes("src/app.ts"), "app.ts calls it as Widget()");
     assert.ok(r.callers.some((c) => c.path === "src/app.ts" && c.alias === "Widget"), "attributed to the alias it travelled under");
+    assert.deepEqual(r.importedBy, ["src/app.ts", "src/index.ts"], "the barrel and the file importing the alias from it; never the decoy importer");
   });
 });
 
