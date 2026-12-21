@@ -632,6 +632,14 @@ dangerous (a false "isolated → safe" breaks hidden consumers). So:
   `hedges` explains why — an unconfirmed mention is *counted, not dropped* ("unresolved ≠ absent"),
   and an exported/public name is flagged for invisible external consumers. A clean isolation verdict
   is never returned; it's always a hedged *review candidate*.
+- **Unconfirmed mentions say what they are.** When mentions are counted but not confirmed as calls,
+  one hedge breaks them down by syntax kind — e.g. `12 mention(s) couldn't be confirmed as calls:
+  5 passed as a value, 4 import, 3 string key (+40 in comments/strings)`. It also fires when other
+  callers *were* confirmed (so a risk bucket raised by callbacks, imports or string keys is
+  explainable), but stays quiet when the only extras are comments/strings. Explanatory only:
+  `refCount`, `mentions` and `risk` are unchanged. Past the 300-file confirm cap, or in an unparsable
+  file, mentions are reported as "not classified". JS/TS `new Foo()` counts as a confirmed call of
+  `Foo` (like `Foo()`).
 - **Renamed barrel / path-alias re-exports are resolved** (slice 5b). A symbol reached only as a
   renamed re-export — `export { default as Panel } from "./impl"`, imported via a tsconfig `paths`
   alias and called as `Panel()` — is invisible to a name-only sweep; `impact()` follows the barrel

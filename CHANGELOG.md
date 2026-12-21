@@ -7,6 +7,15 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Fixed
+
+- `impact()`: JS/TS `new Foo()` (`new_expression`) now counts as a confirmed call of `Foo` — a class only ever constructed read as many mentions and zero confirmed callers.
+- The chunker never freed its tree-sitter trees (`tree.delete()`): they live on the WASM heap, which the GC does not reclaim. About 1,100 `callSitesOf` calls on a 175 KB file grew the heap to ~2 GB and the runtime hit `Aborted()`; every later call then silently returned no call sites — an UNDER-count of `impact()` callers. All parse sites now free their trees; 5,000 calls hold at ~120 MB.
+
+### Added
+
+- `impact()`: one hedge now explains mentions that are counted but not confirmed as calls, by kind (`5 passed as a value, 4 import, 3 string key (+40 in comments/strings)`), also when other callers were confirmed. `refCount`, `mentions` and `risk` are unchanged.
+
 ### Docs
 
 - `litectx.context.md`: the `writeGate` docs warn that bareguard ≥ 0.40 has closed defaults — a Gate without `"memory.write"` in `tools.allowlist` (and no `humanChannel`) denies every `remember()` with `WriteDeniedError`.
