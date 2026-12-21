@@ -10,7 +10,7 @@
 //     the whole file. Copy A-B verbatim from what `recall` printed (`→ keywords:65-72`).
 //   litectx recent [--root <dir>] [--since <days>] [-n <n>]
 //   litectx promotions [--root <dir>] [--threshold <n>]   # episodes to consider distilling into facts
-//   litectx impact <symbol> [--root <dir>]
+//   litectx impact <symbol> [--file <path>] [--root <dir>]
 //   litectx remember <id> [text...] [--kind <fact|episode|doc>] [--by <human|agent>] [--root <dir>] [--no-embeddings]
 //   litectx forget <id> [--root <dir>]   |   litectx forget --kind <k> / --by <b>  (bulk)
 //   litectx                                  # on a terminal: a menu over everything below
@@ -30,11 +30,12 @@ import { pkgDir, resolveFolder } from "../src/cli/paths.js";
 /** @param {string[]} argv */
 function parse(argv) {
   const [cmd, ...rest] = argv;
-  /** @type {{root: string, n: number|undefined, since: number|undefined, threshold: number|undefined, kind: string|undefined, by: string|undefined, lines: string|undefined, force: boolean, remove: boolean, dev: boolean, noOpen: boolean, embeddings: boolean, embeddingsFlag: boolean, port: number|undefined, log: boolean, words: string[]}} */
-  const opts = { root: process.cwd(), n: undefined, since: undefined, threshold: undefined, kind: undefined, by: undefined, lines: undefined, force: false, remove: false, dev: false, noOpen: false, embeddings: true, embeddingsFlag: false, port: undefined, log: true, words: [] };
+  /** @type {{root: string, n: number|undefined, since: number|undefined, threshold: number|undefined, kind: string|undefined, by: string|undefined, lines: string|undefined, file: string|undefined, force: boolean, remove: boolean, dev: boolean, noOpen: boolean, embeddings: boolean, embeddingsFlag: boolean, port: number|undefined, log: boolean, words: string[]}} */
+  const opts = { root: process.cwd(), n: undefined, since: undefined, threshold: undefined, kind: undefined, by: undefined, lines: undefined, file: undefined, force: false, remove: false, dev: false, noOpen: false, embeddings: true, embeddingsFlag: false, port: undefined, log: true, words: [] };
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === "--root") opts.root = rest[++i];
     else if (rest[i] === "--lines") opts.lines = rest[++i];
+    else if (rest[i] === "--file") opts.file = rest[++i];
     else if (rest[i] === "-n" || rest[i] === "--limit") opts.n = Number(rest[++i]);
     else if (rest[i] === "--since") opts.since = Number(rest[++i]);
     else if (rest[i] === "--threshold") opts.threshold = Number(rest[++i]);
@@ -280,10 +281,10 @@ async function main() {
     if (!symbol) fail("impact needs a symbol name");
     const ctx = new LiteCtx({ root: opts.root });
     if (ctx.size() === 0) console.error("warning: index is empty — run `litectx index` first");
-    const r = await ctx.impact(symbol);
+    const r = await ctx.impact(symbol, { file: opts.file });
     ctx.close();
     if (!r) {
-      console.error(`litectx: '${symbol}' is not defined in the index`);
+      console.error(`litectx: '${symbol}' is not defined${opts.file ? ` in ${opts.file}` : ""} in the index`);
       process.exit(1);
     }
     console.log(`${r.symbol}\trisk:${r.risk}\trefs:${r.refCount} (confirmed ${r.confirmed} / mentions ${r.mentions})\tcomplexity:${r.complexity}`);
@@ -378,7 +379,7 @@ function relAge(sec) {
 // invoked above this point in source order — a `const` here would be in its TDZ at that call.
 function usage() {
   return (
-    "usage: litectx index [root] [--force] [--no-embeddings] | litectx recall <query...> [--kind <k>] [-n <n>] [--no-embeddings] [--no-log] | litectx get <id> [--lines <A-B>] [--no-log] | litectx recent [--since <days>] [-n <n>] | litectx promotions [--threshold <n>] | litectx impact <symbol> | litectx remember <id> [text...] [--kind <fact|episode|doc>] [--by <human|agent>] [--no-embeddings] | litectx forget <id> | --kind/--by (all take --root <dir>; embeddings ON by default — --no-embeddings for BM25-only)\n" +
+    "usage: litectx index [root] [--force] [--no-embeddings] | litectx recall <query...> [--kind <k>] [-n <n>] [--no-embeddings] [--no-log] | litectx get <id> [--lines <A-B>] [--no-log] | litectx recent [--since <days>] [-n <n>] | litectx promotions [--threshold <n>] | litectx impact <symbol> [--file <path>] | litectx remember <id> [text...] [--kind <fact|episode|doc>] [--by <human|agent>] [--no-embeddings] | litectx forget <id> | --kind/--by (all take --root <dir>; embeddings ON by default — --no-embeddings for BM25-only)\n" +
     "       litectx            (on a terminal) a menu over the commands below\n" +
     "       litectx start [path] [--port <n>] [--embeddings] [--no-open]   search page in the background; opens the browser (one page at a time)\n" +
     "       litectx stop                                                    stop every running search page\n" +

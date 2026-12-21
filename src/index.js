@@ -1066,20 +1066,23 @@ export class LiteCtx {
    * than under-count silently. (`recall()`/`index()`/`get()` don't use `rg` and are unaffected.)
    *
    * @param {string} symbol  the symbol name to assess
+   * @param {{ file?: string }} [opts]  `file`: repo-relative path — assess only the definition in that file
+   *   (`null` if none there). Callers stay name-based; other same-name definitions are hedged, never dropped.
    * @returns {Promise<import("./impact.js").Impact | null>}
    * @throws {RipgrepMissingError} when ripgrep (`rg`) is not on PATH
    * @category impact
    * @when Gauge the blast radius / change-risk of a symbol before editing it. The model calls this directly via MCP.
    * @fails Throws `RipgrepMissingError` when `rg` is not on PATH (rather than silently under-counting to a false "isolated"); returns `null` when the symbol isn't in the index.
-   * @signature liteCtx.impact(symbol: string) => Promise<Impact | null>
+   * @signature liteCtx.impact(symbol: string, opts?: { file?: string }) => Promise<Impact | null>
    * @example
    * import { LiteCtx } from 'litectx'
    * const ctx = new LiteCtx({ root: process.cwd() })
    * const view = await ctx.impact('parseConfig')
-   * if (view) console.log(view.risk, view.callers.length) // 'low' | 'medium' | 'high'
+   * if (view) console.log(view.risk, view.callers.length, view.importedBy) // 'low' | 'medium' | 'high'
+   * const one = await ctx.impact('parseConfig', { file: 'src/config.js' }) // pick one of several same-name defs
    */
-  async impact(symbol) {
-    const r = await computeImpact(this.store, this.root, this.include, symbol);
+  async impact(symbol, opts = {}) {
+    const r = await computeImpact(this.store, this.root, this.include, symbol, opts);
     // a cold build that is running or was cut short (stored -stamp) has indexed only some files: callers in the
     // rest are invisible, so "low" could be a false isolation. Hedge it, first, so it is never missed.
     if (r && this.store.storedStamp() === -indexStamp()) {

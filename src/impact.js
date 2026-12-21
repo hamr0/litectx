@@ -11,7 +11,7 @@
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { basename, join, relative, extname } from "node:path";
+import { basename, join, relative, extname, isAbsolute, normalize } from "node:path";
 import { langForExt } from "./langdef.js";
 import { analyzeBody, callSitesOf, callSitesAndMentions, reExportsOf, importBindingsOf } from "./chunker.js";
 import { NOISE_KINDS, KIND_LABELS } from "./mentions.js";
@@ -126,15 +126,21 @@ export function riskBucket(n) {
  * @param {string} root      absolute repo root
  * @param {string[]} include indexed file extensions (e.g. [".py", ".js"])
  * @param {string} symbol
+ * @param {{ file?: string }} [opts]  `file`: repo-relative path — keep only the definition(s) in that file
+ *   (null if none there). Callers/mentions stay name-based, so other same-name defs are hedged, never dropped.
  * @returns {Promise<Impact|null>}
  * @throws {RipgrepMissingError} when `rg` is not on PATH — the caller sweep can't run, and a silent
  *   0-caller result would be a §7.2 false isolation (the one dangerous error), so we refuse.
  */
-export async function computeImpact(store, root, include, symbol) {
-  const defs = store.symbolDefs(symbol);
+export async function computeImpact(store, root, include, symbol, opts = {}) {
+  const allDefs = store.symbolDefs(symbol);
+  // tolerate an absolute or ./-prefixed path; defs are stored repo-relative
+  const file = opts.file ? normalize(isAbsolute(opts.file) ? relative(root, opts.file) : opts.file) : null;
+  const defs = file ? allDefs.filter((d) => d.path === file) : allDefs;
   if (!defs.length) return null;
 
-  const defRanges = defs.map((d) => ({ path: d.path, start: d.start_line, end: d.end_line }));
+  // every same-name def is a definition, not a usage — also the ones the `file` pick left out
+  const defRanges = allDefs.map((d) => ({ path: d.path, start: d.start_line, end: d.end_line }));
   const inOwnDef = (relPath, line) =>
     defRanges.some((r) => r.path === relPath && line >= r.start && line <= r.end);
 
@@ -168,6 +174,14 @@ export async function computeImpact(store, root, include, symbol) {
   /** @type {Caller[]} */
   const callers = [];
   const hedges = [];
+  const others = allDefs.filter((d) => !defs.includes(d));
+  if (others.length) {
+    const paths = [...new Set(others.map((d) => d.path))].join(", ");
+    hedges.push(`${others.length} other definition(s) named ${symbol} (${paths}) — some callers may be theirs`);
+  } else if (defs.length > 1) {
+    const paths = [...new Set(defs.map((d) => d.path))].join(", ");
+    hedges.push(`${defs.length} definitions named ${symbol} (${paths}) — callers are counted across all of them; pass a file to pick one`);
+  }
   /** @type {Set<string>} files that import `symbol` (an `import` mention, or reached via a barrel alias) */
   const importers = new Set();
   const candidateFiles = [...byFile.entries()];
