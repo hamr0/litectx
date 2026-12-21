@@ -182,6 +182,8 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
     const paths = [...new Set(defs.map((d) => d.path))].join(", ");
     hedges.push(`${defs.length} definitions named ${symbol} (${paths}) — callers are counted across all of them; pass a file to pick one`);
   }
+  /** @type {Set<string>} files that could not be parsed: mentions counted, calls not confirmed */
+  const unparsed = new Set();
   /** @type {Set<string>} files that import `symbol` (an `import` mention, or reached via a barrel alias) */
   const importers = new Set();
   const candidateFiles = [...byFile.entries()];
@@ -213,6 +215,7 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
     const r = await callSitesAndMentions(lang.format, body, symbol, positions);
     if (r.kinds) for (const [k, c] of Object.entries(r.kinds)) kinds[k] = (kinds[k] ?? 0) + c;
     else unclassified += positions.length;
+    if (r.failed) unparsed.add(rel);
     if (r.kinds?.import) importers.add(rel);
     for (const site of r.sites) {
       if (inOwnDef(rel, site.line)) continue; // self-recursion isn't an external consumer
@@ -223,7 +226,7 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   // ---- §7.2 slice 5b: callers that reach `symbol` under a re-exported alias (barrel + path
   // alias). A name-only sweep can't see these — the crux false-isolation mode. Adds callers only
   // (over-count safe); attributes each to the alias it travelled under. ----
-  const aliasCalls = await aliasCallers(root, include, symbol, defs, inOwnDef, importers);
+  const aliasCalls = await aliasCallers(root, include, symbol, defs, inOwnDef, importers, unparsed);
   for (const c of aliasCalls) callers.push(c);
 
   const confirmed = callers.length;
@@ -243,6 +246,11 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   // are, also when other callers WERE confirmed (else 28/200 sampled risk buckets rose silently).
   const hedge = unconfirmedHedge(kinds, unclassified, confirmed, docs);
   if (hedge) hedges.push(hedge);
+  if (unparsed.size) {
+    const list = [...unparsed].sort();
+    const shown = list.slice(0, 5).join(", ") + (list.length > 5 ? `, +${list.length - 5} more` : "");
+    hedges.push(`${list.length} file(s) couldn't be parsed (${shown}) — their mentions are counted but calls not confirmed`);
+  }
   if (refCount === 0) {
     // The only dangerous act is a false "isolated". Hedge every such verdict (§7.2). Note: a string
     // mention (reflection / dynamic dispatch) would already make `mentions > 0`, so reaching here
@@ -352,9 +360,10 @@ function rgWordMatches(name, root, include) {
  * @param {{ path: string, format: string, body: string }[]} defs
  * @param {(relPath: string, line: number) => boolean} inOwnDef
  * @param {Set<string>} importers  filled with the barrels and the files importing the alias from them
+ * @param {Set<string>} unparsed    filled with files whose call confirmation failed to parse
  * @returns {Promise<Caller[]>}
  */
-async function aliasCallers(root, include, symbol, defs, inOwnDef, importers) {
+async function aliasCallers(root, include, symbol, defs, inOwnDef, importers, unparsed) {
   const jsDefs = defs.filter((d) => d.format === "js" || d.format === "ts");
   if (!jsDefs.length) return []; // `export … from` is a JS/TS construct; Python has no analogue here
   const tsPaths = loadTsPaths(root);
@@ -407,7 +416,10 @@ async function aliasCallers(root, include, symbol, defs, inOwnDef, importers) {
       );
       if (!importsAlias) continue; // a same-named symbol NOT imported from the barrel — not ours
       importers.add(rel).add(barrel);
-      for (const site of await callSitesOf(fmt, body, name)) {
+      const status = { failed: false };
+      const sites = await callSitesOf(fmt, body, name, status);
+      if (status.failed) unparsed.add(rel);
+      for (const site of sites) {
         if (inOwnDef(rel, site.line)) continue;
         const key = `${rel}:${site.line}`;
         if (seen.has(key)) continue;

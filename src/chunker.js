@@ -30,6 +30,10 @@ const parsers = new Map();
  * @property {string} text         chunk source text
  */
 
+/** Test seam (impact's confirm pass only): set `hook` to a function that throws to simulate a parser failure. */
+/** @type {{ hook: ((body: string) => void) | null }} */
+export const parseFault = { hook: null };
+
 /**
  * Lazily init the WASM runtime and load a grammar once, caching the ready parser.
  * @param {import("./langdef.js").LangDef} lang
@@ -492,15 +496,19 @@ function confirmWalk(tree, lang, name) {
  * @param {string} format  "py" | "js" | "ts"
  * @param {string} body    file contents
  * @param {string} name    callee name to confirm
+ * @param {{ failed?: boolean }} [status]  set `failed = true` when the file could not be parsed (the `[]` is then
+ *   "unknown", not "no calls")
  * @returns {Promise<{ line: number, enclosing: string|null }[]>}  line is 0-based
  */
-export async function callSitesOf(format, body, name) {
+export async function callSitesOf(format, body, name, status) {
   const lang = LANGDEFS[format];
   if (!lang) return [];
   let tree;
   try {
+    parseFault.hook?.(body);
     tree = (await parserFor(lang)).parse(body);
   } catch {
+    if (status) status.failed = true;
     return [];
   }
   try {
@@ -514,21 +522,22 @@ export async function callSitesOf(format, body, name) {
  * {@link callSitesOf} plus a KIND breakdown of the mentions it did NOT confirm, from the SAME parse.
  * `mentions` are the `rg -w` occurrences in this file (`row` 0-based, `col` = UTF-16 offset in the
  * line); each one that is not inside a confirmed call site is classified (see ./mentions.js) and
- * counted in `kinds`. Parse failure → `kinds: null` (the caller reports those as unclassified).
+ * counted in `kinds`. Parse failure → `kinds: null, failed: true` (the caller reports those as unclassified).
  * @param {string} format
  * @param {string} body
  * @param {string} name
  * @param {{ row: number, col: number }[]} mentions
- * @returns {Promise<{ sites: { line: number, enclosing: string|null }[], kinds: Record<string, number> | null }>}
+ * @returns {Promise<{ sites: { line: number, enclosing: string|null }[], kinds: Record<string, number> | null, failed?: boolean }>}
  */
 export async function callSitesAndMentions(format, body, name, mentions) {
   const lang = LANGDEFS[format];
   if (!lang) return { sites: [], kinds: null };
   let tree;
   try {
+    parseFault.hook?.(body);
     tree = (await parserFor(lang)).parse(body);
   } catch {
-    return { sites: [], kinds: null };
+    return { sites: [], kinds: null, failed: true };
   }
   try {
     const { sites, ids } = confirmWalk(tree, lang, name);
