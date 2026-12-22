@@ -13,6 +13,7 @@ All notable changes to this project are documented here, following
 
 ### Fixed
 
+- **`.tsx` and `.jsx` files were invisible** to `impact()` and `recall()` (not in the default `include`), so a function used only from components read as 0 callers / low risk with no hedge. Both are now indexed; `.tsx` has its own `format: "tsx"` and grammar (vendored `tree-sitter-tsx.wasm`, +2.4 MB). A JSX render (`<Widget />`, `<Widget>…</Widget>`) counts as a confirmed call of `Widget`; its closing tag is not counted again. **The upgrade triggers one full re-index.** A custom `include` is unchanged: add `.tsx` / `.jsx` to it yourself.
 - `impact()`: CommonJS `module.exports = { a }`, `module.exports.a = a`, `exports.a = a`, `module.exports = a` and `export default a` are labelled `export`, not "passed as a value".
 
 - `impact()`: JS/TS `new Foo()` (`new_expression`) now counts as a confirmed call of `Foo` — a class only ever constructed read as many mentions and zero confirmed callers.

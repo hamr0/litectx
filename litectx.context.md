@@ -146,7 +146,7 @@ Passed to `new LiteCtx(config)`. Only `root` is required.
 | Option | Type | Default | What it does |
 |---|---|---|---|
 | `root` | `string` | — (required) | Repository root to index. Throws if omitted. |
-| `include` | `string[]` | `[".ts", ".js", ".mjs", ".cjs", ".py", ".md"]` | File extensions to index. Routing is by **extension only** — content is never sniffed. |
+| `include` | `string[]` | `[".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".py", ".md"]` | File extensions to index. Routing is by **extension only** — content is never sniffed. |
 | `pathspecs` | `string[]` | unset | Optional git pathspecs to scope the index, e.g. `["app/**/*.js"]`. Applied via `git ls-files`. |
 | `childRepos` | `boolean` | `false` | `root` is a **folder of git repos**, not a repo itself: `index()` reads the tracked files (`git ls-files`) of every repo **one level down**, paths prefixed `<repo>/` (e.g. `rwxmap/README.md`). Untracked files, loose files at `root`, non-repo directories and repos nested deeper are never read. A pathspec whose first segment is a repo name scopes to that repo (`rwxmap/src`); any other pathspec applies to every repo. Git grounding follows the prefix. A leading `./` on a pathspec is ignored; routing looks only at the first `/` segment, so `:`-magic pathspecs (`:(glob)…`, `:!x`) are not parsed and go to every repo verbatim, and a spec whose first segment equals a repo name is routed to that repo only. **Not treated as repos:** hidden-named folders (`.dotfiles`), folders named like a noise dir (`node_modules`, `dist`, `build`, `coverage`, `.venv`, `__pycache__`, `.litectx`) and symlinked directories (a symlink to a repo would index it twice) — rename the folder to index it. A repo whose `git ls-files` fails (corrupt index, broken `.git`) is listed in `IndexResult.skipped` (`{repo, error}`), its previously indexed files are **kept** (never reported `removed`), and that pass does not stamp the index. In this mode `impact()` runs ripgrep over the whole `root`, so it also sweeps untracked data (over-count — the safe direction), and tsconfig path aliases are read only from `<root>/tsconfig.json`, so per-repo aliases are not seen. The default `dbPath` is still `<root>/.litectx/index.db`. Git is run with `-c core.fsmonitor=false`, so a repo's own `.git/config` cannot make indexing execute a program. |
 | `dbPath` | `string` | `<root>/.litectx/index.db` | SQLite file path. Use `":memory:"` for an ephemeral in-process index. The file and its parent dir are created on the **first write** (`index()`, `remember()`, `ingest()`, `stash()`), not by `new LiteCtx`: until then every read answers as an empty store (`recall` → `[]`, `get` → `null`, `count` → `0`) and creates nothing, and a connection opened earlier picks the file up once someone else creates it. |
@@ -656,6 +656,9 @@ dangerous (a false "isolated → safe" breaks hidden consumers). So:
   extras are comments/strings/docs. CommonJS `module.exports = { a }` / `exports.a = a` lines and
   `export default a` count as `export`. JS/TS `new Foo()` counts as a confirmed call of `Foo` (like
   `Foo()`).
+- **A JSX render is a call** (`.tsx` / `.jsx` / JSX in `.js`). `<Widget />`, `<Widget>…</Widget>` and
+  `<ui.Widget />` are confirmed calls of `Widget`; the `</Widget>` closing tag is not counted again. A
+  lowercase plain tag (`<div>`, `<button>`) is an HTML element, never a confirmed call.
 - **A file that fails to parse is named.** If tree-sitter cannot parse a candidate file during the
   confirm pass, one hedge lists it (`1 file(s) couldn't be parsed (a.js) — their mentions are counted
   but calls not confirmed`). Those mentions all stay counted.
@@ -1615,8 +1618,9 @@ synchronously against the file except parsing, which uses an async WASM runtime.
 - **`git ls-files` is preferred.** In a git repo, only tracked files are indexed
   (untracked files need `git add` or a non-git fallback). Outside a git repo, a
   filesystem walk is used instead.
-- **`.tsx` / `.jsx` are best-effort.** v1 grammars are TS, JS, Python; JSX-heavy
-  files may fall back to a file-level chunk. They are not in the default `include`.
+- **Arrow-function consts have no symbol name.** `export const Card = () => …` is chunked but anonymous,
+  so `impact("Card")` returns `null` when that is its only definition; `function Card()` is found. This
+  matters most for React components.
 - **`recall()` and `get()` write — unless you opt out.** Since slice 7, every recall appends
   its hits to the `recall_log` audit table, and since slice 9 every `get` appends a fetch row
   (tagged `action: 'fetch'`, kept apart from recall's demand signal; `recall({ body: true })` also logs one
@@ -1676,8 +1680,8 @@ synchronously against the file except parsing, which uses an async WASM runtime.
 - **Runtime:** Node **≥ 18**, ESM only (`"type": "module"`). **`ripgrep` (`rg`) on
   `PATH`** is required for `impact()` (not for `recall`/`index`) — see Gotchas.
 - **Dependencies (shipped):** `better-sqlite3` (native SQLite) and
-  `web-tree-sitter` (WASM parser runtime, pinned). The 3 grammars (Python, JS, TS)
-  are **vendored** in the package (~3.4 MB unpacked) — no extra grammar download.
-- **Indexed languages (v1):** TS, JS, Python (code) + Markdown (docs). Adding a
+  `web-tree-sitter` (WASM parser runtime, pinned). The 4 grammars (Python, JS, TS, TSX)
+  are **vendored** in the package (~5.9 MB unpacked) — no extra grammar download.
+- **Indexed languages (v1):** TS/TSX (`.ts` `.tsx`), JS/JSX (`.js` `.mjs` `.cjs` `.jsx`), Python (`.py`) as code, plus Markdown (`.md`) as docs. Adding a
   language is tree-sitter queries + edge config, not a core change.
 - **One index = one SQLite file.** Rebuildable from source at any time.
