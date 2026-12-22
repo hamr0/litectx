@@ -5,6 +5,8 @@
 //
 // Grammars are vendored as WASM under ./grammars (Unlicense, Apache-compatible) and loaded by
 // web-tree-sitter, pinned to 0.22.6 to match the grammars' ABI. v1 languages: TS, JS, Python.
+// All four wasm files come from tree-sitter-wasms@0.1.13. `.tsx` needs its own grammar (and so its own
+// format): the plain TS grammar cannot parse JSX, and the TSX one rejects `<T>x` casts.
 
 /**
  * @typedef {Object} LangDef
@@ -13,10 +15,14 @@
  * @property {string[]} defTypes     tree-sitter node types that become symbol chunks
  * @property {string[]} importTypes  tree-sitter node types that carry an import specifier (slice 4)
  * @property {boolean} [requireCalls] also treat `require("…")` call-expressions as imports (CJS)
- * @property {string[]} callTypes    tree-sitter node types that are a call site (impact, slice 5)
+ * @property {string[]} callTypes    tree-sitter node types that are a call site (impact, slice 5), incl.
+ *   JSX elements: rendering `<Widget />` is the call of `Widget`
  * @property {string[]} branchTypes  node types counted as decision points for cyclomatic-ish complexity (slice 5)
  * @property {string[]} [decoratorTypes]  node types where a bare `@name` applies (= uses) `name` (slice 5)
  */
+
+// a paired `<W></W>` is one opening element (its closing tag is not a second call); fragments have no name
+const JSX_TYPES = ["jsx_opening_element", "jsx_self_closing_element"];
 
 /** @type {Record<string, LangDef>} */
 export const LANGDEFS = {
@@ -35,7 +41,7 @@ export const LANGDEFS = {
     defTypes: ["function_declaration", "method_definition", "class_declaration", "arrow_function", "function_expression"],
     importTypes: ["import_statement"],
     requireCalls: true,
-    callTypes: ["call_expression", "new_expression"],
+    callTypes: ["call_expression", "new_expression", ...JSX_TYPES],
     branchTypes: ["if_statement", "for_statement", "for_in_statement", "while_statement", "do_statement", "switch_case", "catch_clause", "ternary_expression"],
     decoratorTypes: ["decorator"],
   },
@@ -51,8 +57,15 @@ export const LANGDEFS = {
   },
 };
 
+LANGDEFS.tsx = { ...LANGDEFS.ts, format: "tsx", grammar: "tree-sitter-tsx.wasm", callTypes: [...LANGDEFS.ts.callTypes, ...JSX_TYPES] };
+
+/** @param {string} format  true for the JavaScript family (`js` / `ts` / `tsx`) */
+export function isJsTs(format) {
+  return format === "js" || format === "ts" || format === "tsx";
+}
+
 // extension → format key. md has no grammar (handled by the section chunker). Routing only.
-const EXT_FORMAT = { ".py": "py", ".js": "js", ".mjs": "js", ".cjs": "js", ".jsx": "js", ".ts": "ts" };
+const EXT_FORMAT = { ".py": "py", ".js": "js", ".mjs": "js", ".cjs": "js", ".jsx": "js", ".ts": "ts", ".tsx": "tsx" };
 
 /**
  * Language def for a file extension, or null when no tree-sitter grammar applies (md, or an

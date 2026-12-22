@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { extname, join } from "node:path";
-import { childRepos } from "../indexer.js";
+import { childRepos, DEFAULT_INCLUDE } from "../indexer.js";
 import { bcyan, cyan, dim, red, yellow } from "./style.js";
 import { resolveFolder } from "./paths.js";
 import { realIndex, shortPath } from "./status.js";
@@ -13,8 +13,8 @@ import { realIndex, shortPath } from "./status.js";
 /** Counting stops here, so a huge folder cannot make the count itself slow. */
 export const COUNT_CAP = 5000;
 
-// Same file set the indexer takes (src/index.js DEFAULT_INCLUDE; src/indexer.js SKIP_DIRS).
-const INCLUDE = new Set([".ts", ".js", ".mjs", ".cjs", ".py", ".md"]);
+// Same file set the indexer takes (src/indexer.js DEFAULT_INCLUDE, SKIP_DIRS).
+const INCLUDE = new Set(DEFAULT_INCLUDE);
 const SKIP_DIRS = new Set(["node_modules", ".git", ".litectx", "dist", "build", "coverage", ".venv", "__pycache__"]);
 
 // Seconds per file, cold, [low, high]. Measured 2026-10-31, 8 cores, scratch dbPath, embeddings per mode:

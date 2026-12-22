@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { setImmediate as yieldToLoop } from "node:timers/promises";
 import { Store, MEM_KINDS, memId } from "./store.js";
-import { collectFiles, diffFiles, indexStamp } from "./indexer.js";
+import { collectFiles, DEFAULT_INCLUDE, diffFiles, indexStamp } from "./indexer.js";
 import { chunkAndImports } from "./chunker.js";
 import { buildResolveCtx, resolveImports } from "./edges.js";
 import { collectGitSig } from "./gitsig.js";
@@ -23,7 +23,6 @@ import { toWriteAction, WriteAudit, WriteDeniedError } from "./writegate.js";
 import { observe } from "./contextgraph.js";
 import { documentToSegments, classifyDocument, DEFAULT_MAX_SIZE } from "./docparse.js";
 
-const DEFAULT_INCLUDE = [".ts", ".js", ".mjs", ".cjs", ".py", ".md"];
 
 // Embeddings tier (slice 6): when on, recall re-ranks a wider BM25-gated pool by semantic cosine.
 // POOL is the candidate set the semantic signal can reorder — 400 matches the POC (a true answer
@@ -215,7 +214,7 @@ export class StalePointerError extends Error {
  * @typedef {Object} Item
  * @property {string} id                 the written-memory id, or the file's repo-relative path
  * @property {string} kind               "code" | "doc" | "fact" | "episode"
- * @property {string} format             "ts" | "js" | "py" | "md" | "text" | ...
+ * @property {string} format             "ts" | "tsx" | "js" | "py" | "md" | "text" | ...
  * @property {string} source             "file" (indexed from disk) | "direct" (written via remember)
  * @property {string|null} provenance    "human" | "agent" for written memory; null for indexed files
  * @property {number|null} occurredAt    episode timestamp (epoch ms); null otherwise

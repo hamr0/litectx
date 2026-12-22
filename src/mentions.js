@@ -81,7 +81,7 @@ const isExportUse = (n) => {
  * Classify one unconfirmed mention.
  * @param {any} n       tree-sitter node covering the matched name
  * @param {string} name the symbol
- * @param {string} fmt  "py" | "js" | "ts"
+ * @param {string} fmt  "py" | "js" | "ts" | "tsx"
  * @returns {string}    a key of {@link KIND_LABELS}, or one of {@link NOISE_KINDS}
  */
 export function classifyMention(n, name, fmt) {

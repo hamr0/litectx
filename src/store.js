@@ -61,7 +61,7 @@ function scaleScores(rows) {
  * @typedef {Object} DocRow
  * @property {string} path    repo-relative file path
  * @property {string} kind    "code" | "doc"
- * @property {string} format  source/doc format tag: "ts" | "js" | "py" | "md" | ...
+ * @property {string} format  source/doc format tag: "ts" | "tsx" | "js" | "py" | "md" | ...
  * @property {string} body    file contents
  */
 

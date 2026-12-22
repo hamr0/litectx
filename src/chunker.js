@@ -9,7 +9,7 @@
 // tree-sitter was ~3x SLOWER for this walk-heavy workload, identical output (POC: binding-bench).
 
 import { fileURLToPath } from "node:url";
-import { LANGDEFS, langForExt } from "./langdef.js";
+import { isJsTs, LANGDEFS, langForExt } from "./langdef.js";
 import { classifyMention } from "./mentions.js";
 import { dirname, join, extname } from "node:path";
 import Parser from "web-tree-sitter";
@@ -324,7 +324,7 @@ function locateDef(parser, lang, format, body) {
  * chunker attaches it to the chunk); a Python docstring is the first in-body string, re-attached
  * BELOW the header. Returns null when nothing parses (markdown, preamble, parse failure) → the
  * caller falls back to verbatim.
- * @param {string} format  "py" | "js" | "ts"
+ * @param {string} format  "py" | "js" | "ts" | "tsx"
  * @param {string} body    the symbol's source text (a chunk body)
  * @returns {Promise<{ name: string|null, signature: string } | null>}
  */
@@ -356,8 +356,7 @@ function signatureFromDef(located, format, body) {
   // JS/TS: the doc is a leading comment block at the chunk start (the chunker attaches it ABOVE the
   // def). Strip it from the header slice and re-prepend, so the header keeps `export`/`async` (which
   // live between the comment and the body). Python's doc is in-body, so leave its header untouched.
-  const isJsTs = format === "js" || format === "ts";
-  const lead = isJsTs ? body.match(/^\s*(\/\*[\s\S]*?\*\/|(?:[ \t]*\/\/.*\n)+)/) : null;
+  const lead = isJsTs(format) ? body.match(/^\s*(\/\*[\s\S]*?\*\/|(?:[ \t]*\/\/.*\n)+)/) : null;
   const docEnd = lead ? lead[0].length : 0;
   const leadingDoc = lead ? lead[0].trim() : "";
   // strip the newline that connected the doc to the code (keep any code indentation) + trailing space.
@@ -403,8 +402,13 @@ function calleeName(fnNode) {
 }
 
 // the callee sub-node of a call-type node: `function` for a call, `constructor` for a JS/TS
-// `new Foo()` (new_expression has no `function` field).
+// `new Foo()` (new_expression has no `function` field), `name` for a JSX element. A lowercase plain
+// JSX name (`<div>`) is an HTML tag, never a binding → null.
 function calleeNode(n) {
+  if (n.type.startsWith("jsx_")) {
+    const name = n.childForFieldName("name");
+    return name?.type === "identifier" && /^[a-z]/.test(name.text) ? null : name;
+  }
   return n.childForFieldName(n.type === "new_expression" ? "constructor" : "function");
 }
 
@@ -424,7 +428,7 @@ function enclosingDef(node, defTypes) {
  * complexity (1 + decision-point count). Tree-sitter only; parse failure → empty/zero (never
  * throws — impact is a hedged view, not a hard dependency). Callees are raw names; the caller
  * resolves them against the indexed symbol set.
- * @param {string} format  "py" | "js" | "ts"
+ * @param {string} format  "py" | "js" | "ts" | "tsx"
  * @param {string} body    the symbol's source text
  * @returns {Promise<{ calls: string[], complexity: number }>}
  */
@@ -493,7 +497,7 @@ function confirmWalk(tree, lang, name) {
  * Confirmed call sites of `name` in a file body: every place `name` is actually CALLED (not merely
  * mentioned in a comment/string), with the enclosing caller symbol. This is the tree-sitter
  * "confirm" step that turns an `rg -w` candidate into a real caller (§7.1 called-by).
- * @param {string} format  "py" | "js" | "ts"
+ * @param {string} format  "py" | "js" | "ts" | "tsx"
  * @param {string} body    file contents
  * @param {string} name    callee name to confirm
  * @param {{ failed?: boolean }} [status]  set `failed = true` when the file could not be parsed (the `[]` is then
@@ -522,12 +526,13 @@ export async function callSitesOf(format, body, name, status) {
  * {@link callSitesOf} plus a KIND breakdown of the mentions it did NOT confirm, from the SAME parse.
  * `mentions` are the `rg -w` occurrences in this file (`row` 0-based, `col` = UTF-16 offset in the
  * line); each one that is not inside a confirmed call site is classified (see ./mentions.js) and
- * counted in `kinds`. Parse failure → `kinds: null, failed: true` (the caller reports those as unclassified).
+ * counted in `kinds`. The closing tag of a JSX render of `name` is neither: it is counted in
+ * `closingTags` (one render, not two references). Parse failure → `kinds: null, failed: true` (the caller reports those as unclassified).
  * @param {string} format
  * @param {string} body
  * @param {string} name
  * @param {{ row: number, col: number }[]} mentions
- * @returns {Promise<{ sites: { line: number, enclosing: string|null }[], kinds: Record<string, number> | null, failed?: boolean }>}
+ * @returns {Promise<{ sites: { line: number, enclosing: string|null }[], kinds: Record<string, number> | null, closingTags?: number, failed?: boolean }>}
  */
 export async function callSitesAndMentions(format, body, name, mentions) {
   const lang = LANGDEFS[format];
@@ -545,6 +550,7 @@ export async function callSitesAndMentions(format, body, name, mentions) {
     for (let i = 0; i < body.length; i++) if (body.charCodeAt(i) === 10) lineStart.push(i + 1);
     /** @type {Record<string, number>} */
     const kinds = {};
+    let closingTags = 0;
     for (const m of mentions) {
       if (m.row >= lineStart.length) continue;
       const idx = lineStart[m.row] + m.col;
@@ -557,10 +563,15 @@ export async function callSitesAndMentions(format, body, name, mentions) {
         else if (/statement$|declaration$/.test(p.type)) break;
       }
       if (covered) continue;
+      const tag = node.parent?.type === "jsx_closing_element" ? node.parent : node.parent?.parent;
+      if (tag?.type === "jsx_closing_element" && calleeName(calleeNode(tag)) === name && calleeNode(tag).endIndex === idx + name.length) {
+        closingTags++;
+        continue;
+      }
       const k = classifyMention(node, name, format);
       kinds[k] = (kinds[k] ?? 0) + 1;
     }
-    return { sites, kinds };
+    return { sites, kinds, closingTags };
   } finally {
     tree.delete();
   }
@@ -579,13 +590,13 @@ export async function callSitesAndMentions(format, body, name, mentions) {
  * from "source"` (exported === local when un-renamed). Star re-exports (`export * from`) are
  * intentionally omitted: they re-export under the ORIGINAL name (no rename) and never cover a
  * default export, so they can't hide a symbol from a name sweep.
- * @param {string} format  "js" | "ts" (others → [])
+ * @param {string} format  "js" | "ts" | "tsx" (others → [])
  * @param {string} body
  * @returns {Promise<{ local: string, exported: string, source: string }[]>}
  */
 export async function reExportsOf(format, body) {
   const lang = LANGDEFS[format];
-  if (!lang || (format !== "js" && format !== "ts")) return [];
+  if (!lang || !isJsTs(format)) return [];
   let tree;
   try {
     tree = (await parserFor(lang)).parse(body);
@@ -626,13 +637,13 @@ export async function reExportsOf(format, body) {
  * / `import { x as local }` (imported = the EXTERNAL name, matched against a barrel's exported
  * alias) and `import D from "s"` (imported = "default"). Namespace imports (`import * as ns`) are
  * omitted — member dispatch (`ns.x()`) is out of v1's name-only reach (over-count-safe miss).
- * @param {string} format  "js" | "ts" (others → [])
+ * @param {string} format  "js" | "ts" | "tsx" (others → [])
  * @param {string} body
  * @returns {Promise<{ imported: string, source: string }[]>}
  */
 export async function importBindingsOf(format, body) {
   const lang = LANGDEFS[format];
-  if (!lang || (format !== "js" && format !== "ts")) return [];
+  if (!lang || !isJsTs(format)) return [];
   let tree;
   try {
     tree = (await parserFor(lang)).parse(body);

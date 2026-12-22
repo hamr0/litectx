@@ -14,7 +14,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { basename, join, relative, extname, isAbsolute, normalize } from "node:path";
-import { langForExt } from "./langdef.js";
+import { isJsTs, langForExt } from "./langdef.js";
 import { analyzeBody, callSitesOf, callSitesAndMentions, reExportsOf, importBindingsOf } from "./chunker.js";
 import { NOISE_KINDS, KIND_LABELS } from "./mentions.js";
 import { loadTsPaths, specResolvesTo } from "./tsalias.js";
@@ -199,6 +199,8 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   const kinds = {};
   // mentions we could not classify: files past the cap, unreadable, or unparsable
   let unclassified = 0;
+  // `</Widget>` mentions: the same render as its opening tag, so not a second reference
+  let closingTags = 0;
   // mentions in indexed files with no code grammar (.md, .json, ...): prose/config, not a call site
   const docs = { n: 0, exts: new Set() };
   for (const [rel, { abs, positions }] of candidateFiles) {
@@ -223,6 +225,7 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
     if (r.kinds) for (const [k, c] of Object.entries(r.kinds)) kinds[k] = (kinds[k] ?? 0) + c;
     else unclassified += positions.length;
     if (r.failed) unparsed.add(rel);
+    closingTags += r.closingTags ?? 0;
     if (r.kinds?.import) importers.add(rel);
     for (const site of r.sites) {
       if (inOwnDef(rel, site.line)) continue; // self-recursion isn't an external consumer
@@ -244,7 +247,7 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   // Subtract only what we positively classified as noise, so anything unknown stays counted.
   let noise = 0;
   for (const [k, c] of Object.entries(kinds)) if (NOISE_KINDS.has(k)) noise += c;
-  const codeMentions = mentions - noise - docs.n;
+  const codeMentions = mentions - noise - docs.n - closingTags;
   const notCounted = [
     noise ? `${noise} in comments/strings` : "",
     docs.n ? `${docs.n} in docs (${[...docs.exts].sort().join(" ")})` : "",
@@ -377,7 +380,7 @@ function rgWordMatches(name, root, include) {
  * @returns {Promise<Caller[]>}
  */
 async function aliasCallers(root, include, symbol, defs, inOwnDef, importers, unparsed) {
-  const jsDefs = defs.filter((d) => d.format === "js" || d.format === "ts");
+  const jsDefs = defs.filter((d) => isJsTs(d.format));
   if (!jsDefs.length) return []; // `export … from` is a JS/TS construct; Python has no analogue here
   const tsPaths = loadTsPaths(root);
 
@@ -476,7 +479,7 @@ function rgListFiles(text, root, include) {
 function looksExternallyReachable(name, defs) {
   for (const d of defs) {
     if (d.format === "py" && !name.startsWith("_")) return true;
-    if ((d.format === "js" || d.format === "ts") && /(^|\n)\s*export\b/.test(d.body)) return true;
+    if (isJsTs(d.format) && /(^|\n)\s*export\b/.test(d.body)) return true;
   }
   return false;
 }
