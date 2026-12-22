@@ -208,3 +208,21 @@ test("a name joined into a path, or written as a call, inside a string counts; p
   assert.equal(r.codeMentions, 5, "all but the prose line");
   assert.equal(r.risk, "medium");
 });
+
+test("a grammar-less file type from a custom include is counted; only prose extensions are docs", async () => {
+  const root = mkdtempSync(join(tmpdir(), "litectx-ext-"));
+  writeFileSync(join(root, "util.js"), "export function target() {\n  return 1;\n}\n");
+  writeFileSync(join(root, "App.vue"), "<script>\ntarget(); target(); target();\n</script>\n");
+  writeFileSync(join(root, "notes.md"), "target target\n");
+  const ctx = new LiteCtx({ root, dbPath: ":memory:", include: [".js", ".vue", ".md"] });
+  try {
+    await ctx.index();
+    const r = await ctx.impact("target");
+    assert.equal(r.mentions, 5);
+    assert.equal(r.codeMentions, 3, ".vue counts, .md does not");
+    assert.equal(r.risk, "medium");
+  } finally {
+    ctx.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

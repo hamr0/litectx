@@ -8,7 +8,7 @@
 //
 // Risk calibration is borrowed from aurora's `lsp_tool` (carry the numbers, not the LSP): bucket on
 // max(confirmed callers, external CODE mentions) at thresholds ≤2 / 3–10 / 11+ (ledger §9). Code
-// mentions = rg mentions minus comments, docstrings, string text and docs/config files; anything we
+// mentions = rg mentions minus comments, docstrings, string text and prose files; anything we
 // could not classify stays in (over-count safe).
 
 import { execFileSync } from "node:child_process";
@@ -82,6 +82,10 @@ function runRg(args, maxBuffer) {
 // kept SMALL because callees are already filtered to intra-repo definitions (§7.2 over-count safe).
 const SKIP_CALLEES = new Set(["constructor", "toString", "valueOf", "__init__", "__call__", "self", "super"]);
 
+// The only extensions whose mentions are prose, not code. Any other file with no grammar (.vue, .svelte,
+// .html, .mts … from a custom `include`) may hold real calls, so it is counted as unclassified.
+const PROSE_EXT = new Set([".md", ".markdown", ".rst", ".txt"]);
+
 // Confirming callers re-parses each candidate file; bound the work for a pathologically common name.
 // Mentions in files past the cap stay counted (unclassified = code), so the cap never lowers the risk
 // bucket — only the named caller LIST is cut (and we hedge when it is). Docs files need no parse and
@@ -114,7 +118,7 @@ export function riskBucket(n) {
  * @property {number} refCount    max(confirmed, codeMentions) — the over-count-safe blast radius
  * @property {number} confirmed   tree-sitter-confirmed external call sites
  * @property {number} mentions    external `rg -w` word occurrences, all of them (not all counted in refCount)
- * @property {number} codeMentions  `mentions` minus comments, docstrings, string text and docs/config files;
+ * @property {number} codeMentions  `mentions` minus comments, docstrings, string text and prose files;
  *   string keys, unclassified and unparsable-file mentions stay in (safety floor)
  * @property {"low"|"medium"|"high"} risk
  * @property {number} complexity  cyclomatic-ish (max over defs)
@@ -201,13 +205,18 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   let unclassified = 0;
   // `</Widget>` mentions: the same render as its opening tag, so not a second reference
   let closingTags = 0;
-  // mentions in indexed files with no code grammar (.md, .json, ...): prose/config, not a call site
+  // mentions in prose files (PROSE_EXT): not a call site
   const docs = { n: 0, exts: new Set() };
   for (const [rel, { abs, positions }] of candidateFiles) {
-    const lang = langForExt(extname(rel).toLowerCase());
-    if (!lang) {
+    const ext = extname(rel).toLowerCase();
+    if (PROSE_EXT.has(ext)) {
       docs.n += positions.length;
-      docs.exts.add(extname(rel).toLowerCase());
+      docs.exts.add(ext);
+      continue;
+    }
+    const lang = langForExt(ext);
+    if (!lang) {
+      unclassified += positions.length;
       continue;
     }
     if (++codeFiles > CONFIRM_FILE_CAP) {
@@ -321,7 +330,7 @@ function unconfirmedHedge(kinds, unclassified, notCounted) {
     .map((k) => `${kinds[k]} ${KIND_LABELS[k]}`);
   // kinds not in the label table (defensive: a new kind must never vanish from the count)
   for (const k of Object.keys(kinds)) if (!NOISE_KINDS.has(k) && !(k in KIND_LABELS)) parts.push(`${kinds[k]} ${k}`);
-  if (unclassified) parts.push(`${unclassified} not classified (beyond the ${CONFIRM_FILE_CAP}-file confirm cap or unreadable)`);
+  if (unclassified) parts.push(`${unclassified} not classified (no parser for the file type, unreadable, or beyond the ${CONFIRM_FILE_CAP}-file confirm cap)`);
   const tail = notCounted ? ` (not counted: ${notCounted})` : "";
   return `${total} mention(s) couldn't be confirmed as calls: ${parts.join(", ")} — counted, not dropped (§7.2)${tail}`;
 }
