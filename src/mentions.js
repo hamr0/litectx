@@ -56,6 +56,27 @@ function isRequireValue(v) {
   return false;
 }
 
+// `module.exports`, `module.exports.x`, `exports.x` — the target of a CommonJS export assignment
+const isCjsTarget = (t) => t?.type === "member_expression" && (t.text === "module.exports" || ["exports", "module.exports"].includes(t.childForFieldName("object")?.text));
+
+// is `v` what gets exported: `export default v`, `export = v`, `module.exports = v`, `exports.x = v`
+const isExportedValue = (v) => {
+  const p = v.parent;
+  if (p?.type === "export_statement") return true;
+  return p?.type === "assignment_expression" && same(p.childForFieldName("right"), v) && isCjsTarget(p.childForFieldName("left"));
+};
+
+// the name as an export: the exported value itself, a `{ name }` / `{ k: name }` entry of an exported
+// object, or the `name` in `exports.name = …`
+const isExportUse = (n) => {
+  const p = n.parent;
+  if (!p) return false;
+  if (isExportedValue(n)) return true;
+  if (p.type === "object") return n.type === "shorthand_property_identifier" && isExportedValue(p);
+  if (p.type === "pair") return same(p.childForFieldName("value"), n) && isExportedValue(p.parent);
+  return p.type === "member_expression" && same(p.childForFieldName("property"), n) && isCjsTarget(p) && same(p.parent?.childForFieldName("left"), p);
+};
+
 /**
  * Classify one unconfirmed mention.
  * @param {any} n       tree-sitter node covering the matched name
@@ -94,6 +115,7 @@ export function classifyMention(n, name, fmt) {
     if (a.type === "variable_declarator" && same(a.childForFieldName("name"), child) && isRequireValue(a.childForFieldName("value"))) return "import";
     if (isStatementEdge(a.type)) break;
   }
+  if (fmt !== "py" && isExportUse(n)) return "export"; // CJS exports / `export default name`
   // 3. types
   if (n.type === "type_identifier") return "type_ref";
   for (let a = n; a; a = a.parent) {

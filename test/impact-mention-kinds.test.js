@@ -118,3 +118,25 @@ test("mentions in .md docs are labelled as docs — never 'not classified' / con
   assert.match(h, /2 in docs \(\.md\)/);
   assert.doesNotMatch(h, /not classified|confirm cap/);
 });
+
+test("CommonJS export lines and `export default name` are exports, not values passed around", async () => {
+  const forms = {
+    "module.exports = { target, other };": 1,
+    "module.exports = { go: target };": 1,
+    "module.exports = target;": 1,
+    "module.exports.target = target;": 2,
+    "exports.target = target;": 2,
+    "exports.go = target;": 1,
+    "export default target;": 1,
+    "export default { target };": 1,
+    "export { target };": 1,
+  };
+  for (const [line, n] of Object.entries(forms)) {
+    const r = await impactOf({ "lib.js": LIB, "use.js": [line] }, "target");
+    const h = hedgeOf(r);
+    assert.match(h, new RegExp(`as calls: ${n} export\\b`), `${line} → ${h}`);
+  }
+  // a plain object / argument is still a value
+  const r = await impactOf({ "lib.js": LIB, "use.js": ["register({ target });", "const t = { go: target };"] }, "target");
+  assert.match(hedgeOf(r), /2 passed as a value/);
+});
