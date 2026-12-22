@@ -17,49 +17,28 @@
 
 import { readFileSync, existsSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import { chunkFile } from "../../src/chunker.js";
 import { LiteCtx } from "../../src/index.js";
 
 const CODE_EXT = /\.(py|js|ts|jsx|tsx|mjs|cjs)$/; // litectx v1 languages (python + js/ts family)
-// Definition patterns, scanned upward from the edit site to find the enclosing symbol whose blast
-// radius matters. Best-effort by design — impact() returns null for anything not a defined symbol,
-// so a wrong guess simply no-ops (matches litectx's "over-count safe, a risk bucket not a proof").
-const DEF_RE = [
-  /^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/, // python def
-  /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_]\w*)/, // js/ts function
-  /^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_]\w*)/, // class
-  // binding ONLY when the RHS is a function/arrow — never a plain local like `const a = b.c`
-  /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_]\w*)\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|[A-Za-z_$][\w$]*\s*=>)/,
-];
-// class/object methods carry no keyword: `name(args) {`. Lowest priority, and guarded against
-// control-flow words (`if (x) {`) and the keywords that the patterns above already own.
-const METHOD_RE = /^\s*(?:public\s+|private\s+|protected\s+|static\s+|readonly\s+|async\s+|get\s+|set\s+|\*\s*)*([A-Za-z_]\w*)\s*\([^)]*\)\s*\{/;
-const NOT_A_SYMBOL = new Set(["if", "for", "while", "switch", "catch", "return", "function", "class", "else", "do", "try", "with", "const", "let", "var", "new", "await", "case", "typeof"]);
+// The enclosing symbol comes from the indexer's own chunker, run on the file as it is NOW: line ranges
+// stored in the index go stale with the first edit of a session, and nothing re-indexes between edits.
+const CTOR = new Set(["__init__", "constructor"]); // callers name the class, never these
+const contains = (outer, c) => outer.startLine <= c.startLine && outer.endLine >= c.endLine;
+const size = (c) => c.endLine - c.startLine;
+const innermost = (chunks) => chunks.sort((x, y) => size(x) - size(y))[0];
 
-const indentOf = (s) => (s.match(/^[ \t]*/) ?? [""])[0].length;
-const opensBlock = (s) => /\{\s*$/.test(s) || /:\s*$/.test(s); // js block open, or python `def ...:`
-const matchDef = (line) => {
-  for (const re of DEF_RE) {
-    const m = re.exec(line);
-    if (m) return m[1];
-  }
-  const mm = METHOD_RE.exec(line);
-  return mm && !NOT_A_SYMBOL.has(mm[1]) ? mm[1] : null;
+/** the file's named chunks, a constructor renamed to its class */
+const symbolsOf = async (path, text) => {
+  const named = (await chunkFile(path, text)).filter((c) => c.symbol);
+  return named.map((c) => {
+    if (!CTOR.has(c.symbol)) return c;
+    const cls = innermost(named.filter((o) => /class/.test(o.nodeType) && contains(o, c)));
+    return { ...c, symbol: cls?.symbol ?? c.symbol };
+  });
 };
 
-// The symbol whose BODY encloses the edit. Scanning upward, a candidate only counts as the
-// encloser if it sits at shallower indentation than the edit AND opens a block — so a one-line
-// local (`const f = x => x`) can't shadow the real function, and a method isn't lost to its class.
-// The edit line itself is always eligible (editing a signature names that symbol).
-const symbolAt = (lines, line0) => {
-  const top = Math.min(line0, lines.length - 1);
-  const editIndent = indentOf(lines[top] ?? "");
-  for (let i = top; i >= 0; i--) {
-    if (i !== top && (indentOf(lines[i]) >= editIndent || !opensBlock(lines[i]))) continue;
-    const sym = matchDef(lines[i]);
-    if (sym) return sym;
-  }
-  return null;
-};
+const symbolAt = (chunks, line0) => innermost(chunks.filter((c) => c.startLine <= line0 && c.endLine >= line0))?.symbol ?? null;
 
 const bail = () => process.exit(0); // every failure path = allow the edit, add nothing
 
@@ -77,17 +56,17 @@ function repoRoot(start) {
 const MAX_SYMBOLS = 3; // how many symbols one tool call reports
 const MAX_CANDIDATES = 8; // how many impact() sweeps a Write may trigger (each is an rg run)
 
-// name → the text of its definition region (def line up to the next def line), for a whole file.
-// Keyed by name: a same-named method in two classes collapses to the last — fine for "changed?".
-const regionsOf = (text) => {
+// name → the text a symbol owns (its chunk minus the named chunks nested in it, blank lines aside), so a
+// method edit does not also read as a change to its class. Same-named symbols are pooled: fine for "changed?".
+const regionsOf = async (path, text) => {
   const lines = text.split("\n");
-  const starts = [];
-  lines.forEach((l, i) => {
-    const sym = matchDef(l);
-    if (sym) starts.push([i, sym]);
-  });
+  const chunks = await symbolsOf(path, text);
   const out = new Map();
-  starts.forEach(([i, sym], k) => out.set(sym, lines.slice(i, k + 1 < starts.length ? starts[k + 1][0] : lines.length).join("\n")));
+  for (const c of chunks) {
+    const inner = chunks.filter((o) => o !== c && contains(c, o) && size(o) < size(c));
+    const own = lines.slice(c.startLine, c.endLine + 1).filter((l, i) => l.trim() && !inner.some((o) => o.startLine <= c.startLine + i && o.endLine >= c.startLine + i));
+    out.set(c.symbol, (out.get(c.symbol) ?? "") + own.join("\n") + "\n");
+  }
   return out;
 };
 
@@ -112,16 +91,16 @@ try {
 
 // the symbols to assess
 const symbols = new Set();
-const lines = content.split("\n");
 if (tool === "Write") {
-  const next = regionsOf(String(ti.content ?? ""));
-  for (const [sym, region] of regionsOf(content)) if (next.get(sym) !== region) symbols.add(sym); // changed or removed
+  const next = await regionsOf(file, String(ti.content ?? ""));
+  for (const [sym, region] of await regionsOf(file, content)) if (next.get(sym) !== region) symbols.add(sym); // changed or removed
 } else {
+  const chunks = await symbolsOf(file, content);
   const olds = tool === "MultiEdit" ? (ti.edits ?? []).map((e) => e?.old_string ?? "") : [ti.old_string ?? ""];
   for (const oldStr of olds) {
     const at = oldStr ? content.indexOf(oldStr) : 0;
     if (oldStr && at < 0) continue; // can't locate the edit → don't guess
-    const sym = symbolAt(lines, oldStr ? content.slice(0, at).split("\n").length - 1 : 0);
+    const sym = symbolAt(chunks, oldStr ? content.slice(0, at).split("\n").length - 1 : 0);
     if (sym) symbols.add(sym);
   }
 }

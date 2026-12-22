@@ -95,3 +95,54 @@ test("Write that changes nothing relevant, or creates a new file, stays silent",
     assert.equal(run(root, { tool_name: "Write", tool_input: { file_path: join(root, "notes.md"), content: "x" } }), null);
   });
 });
+
+async function withFiles(files, fn) {
+  const root = mkdtempSync(join(tmpdir(), "litectx-hook-"));
+  mkdirSync(join(root, ".git"));
+  for (const [n, l] of Object.entries(files)) writeFileSync(join(root, n), l.join("\n") + "\n");
+  const ctx = new LiteCtx({ root });
+  await ctx.index();
+  ctx.close();
+  try {
+    await fn(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const reported = (root, file, old_string) =>
+  [...(run(root, { tool_name: "Edit", tool_input: { file_path: join(root, file), old_string, new_string: "x" } })?.additionalContext.matchAll(/impact — '(\w+)'/g) ?? [])].map((m) => m[1]);
+
+test("Edit: constructors report the class; multi-line signatures and typed TS methods report themselves", async () => {
+  await withFiles(
+    {
+      "m.py": ["def early():", "    return 0", "", "class Conn:", "    def __init__(self, a):", "        self.a = a", "", "def spread(", "    a,", "    b,", ") -> int:", "    return a + b"],
+      "k.ts": ["export class Box {", "  constructor() {", "    this.n = 1;", "  }", "  open(a: string): Promise<void> {", "    return go(a);", "  }", "}"],
+      "u.py": ["from m import Conn, spread", "def use():", "    Conn(1)", "    spread(1, 2)"],
+      "u.ts": ['import { Box } from "./k";', "export const go2 = () => new Box().open('x');"],
+    },
+    async (root) => {
+      assert.deepEqual(reported(root, "m.py", "self.a = a"), ["Conn"]);
+      assert.deepEqual(reported(root, "m.py", "return a + b"), ["spread"]);
+      assert.deepEqual(reported(root, "k.ts", "this.n = 1;"), ["Box"]);
+      assert.deepEqual(reported(root, "k.ts", "return go(a);"), ["open"]);
+    }
+  );
+});
+
+test("Edit: picks by the file's current lines, not the stale index", async () => {
+  await withFiles({ "lib.js": LIB, "use.js": ['import { alpha } from "./lib.js";', "alpha();"] }, async (root) => {
+    writeFileSync(join(root, "lib.js"), ["// added", "", "", "", "", "", ...LIB].join("\n") + "\n"); // not re-indexed
+    assert.deepEqual(reported(root, "lib.js", "return 1;"), ["alpha"]);
+  });
+});
+
+test("Write: editing one method does not also report its untouched class", async () => {
+  const lib = ["export class Box {", "  open() {", "    return 1;", "  }", "  shut() {", "    return 2;", "  }", "}"];
+  await withFiles({ "lib.js": lib, "use.js": ['import { Box } from "./lib.js";', "new Box().open();", "new Box().shut();"] }, async (root) => {
+    const content = lib.join("\n").replace("return 1;", "return 9;") + "\n";
+    const msg = run(root, { tool_name: "Write", tool_input: { file_path: join(root, "lib.js"), content } }).additionalContext;
+    assert.match(msg, /'open' risk:/);
+    assert.doesNotMatch(msg, /'Box'|'shut'/);
+  });
+});
