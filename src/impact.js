@@ -12,7 +12,7 @@
 // could not classify stays in (over-count safe).
 
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { basename, join, relative, extname, isAbsolute, normalize } from "node:path";
 import { isJsTs, langForExt } from "./langdef.js";
 import { analyzeBody, callSitesOf, callSitesAndMentions, reExportsOf, importBindingsOf } from "./chunker.js";
@@ -165,7 +165,8 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   }
 
   // ---- callers: rg -w sweep → tree-sitter confirm (§7.1 called-by) ----
-  const matches = rgWordMatches(symbol, root, include); // [{ rel, abs, line, count }]
+  const extra = missedByRg(store, root, include);
+  const matches = rgWordMatches(symbol, root, include, extra); // [{ rel, abs, line, count }]
   let mentions = 0;
   /** @type {Map<string, { abs: string, lines: number[], positions: { row: number, col: number }[] }>} */
   const byFile = new Map();
@@ -249,7 +250,7 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   // ---- §7.2 slice 5b: callers that reach `symbol` under a re-exported alias (barrel + path
   // alias). A name-only sweep can't see these — the crux false-isolation mode. Adds callers only
   // (over-count safe); attributes each to the alias it travelled under. ----
-  const aliasCalls = await aliasCallers(root, include, symbol, defs, inOwnDef, importers, unparsed);
+  const aliasCalls = await aliasCallers(root, include, extra, symbol, defs, inOwnDef, importers, unparsed);
   for (const c of aliasCalls) callers.push(c);
 
   const confirmed = callers.length;
@@ -337,15 +338,73 @@ function unconfirmedHedge(kinds, unclassified, notCounted) {
 }
 
 /**
+ * Which files under `root` a sweep walks: the indexed extensions, hidden dirs included (`.github/scripts`
+ * holds real callers); `.gitignore` still applies, so untracked build output and node_modules stay out.
+ * @param {string[]} include
+ * @returns {string[]} rg args
+ */
+function rgScope(include) {
+  return ["--hidden", ...include.flatMap((e) => ["-g", `*${e}`]), "-g", "!.git", "-g", "!.venv"];
+}
+
+/**
+ * Indexed files the walk above would not reach — tracked but matched by an ignore rule (`git add -f`).
+ * The index is the list of files that count, so these are handed to rg by name (explicit paths bypass
+ * ignore rules).
+ * @param {import("./store.js").Store} store
+ * @param {string} root
+ * @param {string[]} include
+ * @returns {string[]} absolute paths
+ */
+function missedByRg(store, root, include) {
+  const out = runRg(["--files", "--null", ...rgScope(include), "--", root], 64 * 1024 * 1024);
+  const walked = new Set(out.split("\0").filter(Boolean).map((p) => relative(root, p)));
+  const missed = [];
+  for (const p of store.loadIndex().keys()) {
+    if (walked.has(p) || !include.includes(extname(p).toLowerCase())) continue;
+    const abs = join(root, p);
+    try {
+      if (lstatSync(abs).isFile()) missed.push(abs); // not a symlink: its target is swept already
+    } catch {
+      // deleted since the last index
+    }
+  }
+  return missed;
+}
+
+/**
+ * One rg search over the walk plus the {@link missedByRg} files, batched to stay under the argv limit.
+ * @param {string[]} flags
+ * @param {string} pattern
+ * @param {string} root
+ * @param {string[]} include
+ * @param {string[]} extra
+ * @param {number} maxBuffer
+ * @returns {string} concatenated stdout
+ */
+function rgSweep(flags, pattern, root, include, extra, maxBuffer) {
+  let out = runRg([...flags, ...rgScope(include), "--", pattern, root], maxBuffer);
+  for (let i = 0; i < extra.length; ) {
+    const batch = [];
+    for (let size = 0; i < extra.length && size < 100_000; i++) {
+      batch.push(extra[i]);
+      size += Buffer.byteLength(extra[i]) + 1;
+    }
+    out += runRg([...flags, "--", pattern, ...batch], maxBuffer);
+  }
+  return out;
+}
+
+/**
  * `rg -F -w --json` for whole-word occurrences of `name`, scoped to the indexed extensions.
  * @param {string} name
  * @param {string} root
  * @param {string[]} include
+ * @param {string[]} extra
  * @returns {{ rel: string, abs: string, line: number, count: number, cols: number[] }[]}
  */
-function rgWordMatches(name, root, include) {
-  const globs = include.flatMap((e) => ["-g", `*${e}`]);
-  const out = runRg(["--json", "-F", "-w", ...globs, "--", name, root], 128 * 1024 * 1024);
+function rgWordMatches(name, root, include, extra) {
+  const out = rgSweep(["--json", "-F", "-w"], name, root, include, extra, 128 * 1024 * 1024);
   /** @type {{ rel: string, abs: string, line: number, count: number, cols: number[] }[]} */
   const res = [];
   for (const line of out.split("\n")) {
@@ -382,6 +441,7 @@ function rgWordMatches(name, root, include) {
  * rename exists — so it's a no-op for the common, name-reachable case. JS/TS defs only.
  * @param {string} root
  * @param {string[]} include
+ * @param {string[]} extra   indexed files `rg` must be given by name ({@link missedByRg})
  * @param {string} symbol
  * @param {{ path: string, format: string, body: string }[]} defs
  * @param {(relPath: string, line: number) => boolean} inOwnDef
@@ -389,7 +449,7 @@ function rgWordMatches(name, root, include) {
  * @param {Set<string>} unparsed    filled with files whose call confirmation failed to parse
  * @returns {Promise<Caller[]>}
  */
-async function aliasCallers(root, include, symbol, defs, inOwnDef, importers, unparsed) {
+async function aliasCallers(root, include, extra, symbol, defs, inOwnDef, importers, unparsed) {
   const jsDefs = defs.filter((d) => isJsTs(d.format));
   if (!jsDefs.length) return []; // `export … from` is a JS/TS construct; Python has no analogue here
   const tsPaths = loadTsPaths(root);
@@ -400,7 +460,7 @@ async function aliasCallers(root, include, symbol, defs, inOwnDef, importers, un
   for (const d of jsDefs) {
     const isDefault = /^\s*export\s+default\b/.test(d.body);
     const stem = basename(d.path).replace(/\.[^.]+$/, ""); // "src/widget-impl.ts" → "widget-impl"
-    for (const cand of rgListFiles(stem, root, include)) {
+    for (const cand of rgListFiles(stem, root, include, extra)) {
       if (cand === d.path) continue;
       const fmt = fmtOf(cand);
       if (!fmt) continue;
@@ -426,7 +486,7 @@ async function aliasCallers(root, include, symbol, defs, inOwnDef, importers, un
   const out = [];
   const seen = new Set();
   for (const { name, barrel } of aliases) {
-    const files = new Set(rgWordMatches(name, root, include).map((m) => m.rel));
+    const files = new Set(rgWordMatches(name, root, include, extra).map((m) => m.rel));
     for (const rel of files) {
       if (rel === barrel) continue;
       const fmt = fmtOf(rel);
@@ -470,11 +530,11 @@ function fmtOf(relPath) {
  * @param {string} text
  * @param {string} root
  * @param {string[]} include
+ * @param {string[]} extra
  * @returns {string[]}
  */
-function rgListFiles(text, root, include) {
-  const globs = include.flatMap((e) => ["-g", `*${e}`]);
-  const out = runRg(["-l", "-F", ...globs, "--", text, root], 64 * 1024 * 1024);
+function rgListFiles(text, root, include, extra) {
+  const out = rgSweep(["-l", "-F"], text, root, include, extra, 64 * 1024 * 1024);
   return out.split("\n").filter(Boolean).map((p) => relative(root, p));
 }
 
