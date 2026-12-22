@@ -193,3 +193,18 @@ test("mentions past the confirm cap stay counted; docs files don't use up the ca
   assert.match(hedgeOf(r), /5 not classified/);
   assert.ok(r.hedges.some((h) => /capped at 300 files \(305 code files mention it\)/.test(h)));
 });
+
+test("a name joined into a path, or written as a call, inside a string counts; prose does not", async () => {
+  const r = await impactOf(
+    {
+      "lib.py": ["def target():", "    return 1"],
+      "t.py": ["def run(patch):", '    patch("pkg.lib.target")', '    patch("pkg.lib:target")', '    go("/x/target")', '    log("now target is done")'],
+      "ui.js": ['export const html = `<button onclick="target()">go</button>`;', 'export const id = "#target";'],
+    },
+    "target"
+  );
+  assert.ok(r);
+  assert.equal(r.mentions, 6);
+  assert.equal(r.codeMentions, 5, "all but the prose line");
+  assert.equal(r.risk, "medium");
+});

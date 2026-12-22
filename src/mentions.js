@@ -56,6 +56,12 @@ function isRequireValue(v) {
   return false;
 }
 
+const isSpecifier = (s) => {
+  const p = s.parent;
+  if (p?.type === "import_statement" || p?.type === "export_statement") return same(p.childForFieldName("source"), s);
+  return p?.type === "arguments" && ["require", "import"].includes(p.parent?.childForFieldName("function")?.text);
+};
+
 // `module.exports`, `module.exports.x`, `exports.x` — the target of a CommonJS export assignment
 const isCjsTarget = (t) => t?.type === "member_expression" && (t.text === "module.exports" || ["exports", "module.exports"].includes(t.childForFieldName("object")?.text));
 
@@ -82,9 +88,11 @@ const isExportUse = (n) => {
  * @param {any} n       tree-sitter node covering the matched name
  * @param {string} name the symbol
  * @param {string} fmt  "py" | "js" | "ts" | "tsx"
+ * @param {string} body the file's source
+ * @param {number} at   UTF-16 offset of the matched name in `body`
  * @returns {string}    a key of {@link KIND_LABELS}, or one of {@link NOISE_KINDS}
  */
-export function classifyMention(n, name, fmt) {
+export function classifyMention(n, name, fmt, body, at) {
   // 1. comment / string text
   let strNode = null;
   for (let p = n; p; p = p.parent) {
@@ -96,8 +104,12 @@ export function classifyMention(n, name, fmt) {
     const inner = strNode.text.replace(/^[rRbBuUfF]{0,2}("""|'''|"|'|`)/, "").replace(/("""|'''|"|'|`)$/, "").trim();
     const par = strNode.parent;
     if (fmt === "py" && par?.type === "expression_statement" && (par.parent?.type === "module" || par.parent?.type === "block") && same(par.parent.namedChild(0), par)) return "docstring";
-    // a whole-literal match is a name used as a KEY (dispatch table, event name, reflection) — actionable
-    return inner === name ? "string_key" : "string_text";
+    // a whole-literal match is a name used as a KEY (dispatch table, event name, reflection) — actionable.
+    // So is a name joined into a path (`patch("pkg.mod.fn")`, `"pkg.mod:fn"`, `"#save"`) or written as a
+    // call (`onclick="save()"`): that is a reference renaming breaks. Prose (space before it) is not.
+    // the specifier of an import / require names a FILE (`from "./Card"`), which renaming a symbol leaves alone
+    if (inner !== name && isSpecifier(strNode)) return "string_text";
+    return inner === name || /[.:/#]/.test(body[at - 1] ?? "") || body[at + name.length] === "(" ? "string_key" : "string_text";
   }
   if (TEXT_LEAF.has(n.type)) return "string_text"; // regex literal / template fragment: text, not a use
   if (n.text !== name) return "other";

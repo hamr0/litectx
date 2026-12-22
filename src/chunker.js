@@ -568,7 +568,7 @@ export async function callSitesAndMentions(format, body, name, mentions) {
         closingTags++;
         continue;
       }
-      const k = classifyMention(node, name, format);
+      const k = classifyMention(node, name, format, body, idx);
       kinds[k] = (kinds[k] ?? 0) + 1;
     }
     return { sites, kinds, closingTags };
