@@ -62,12 +62,12 @@ litectx recall paraphrase of a fact --kind fact     # semantic — needs embeddi
 
 ### `impact <symbol>`
 Blast radius for a symbol defined in the repo: callers (called-by), callees, ref count
-(`confirmed` vs `mentions`), complexity, and a **low/med/high** risk bucket. Over-counts
+(`confirmed`, `code` mentions, all `mentions`), complexity, and a **low/med/high** risk bucket. Over-counts
 by design — it's a risk bucket, not a precise reference list.
 
 ```bash
 litectx impact recall
-# → symbol recall · risk HIGH · 761 refs (confirmed 94 / mentions 761) · complexity 9 · callers […]
+# → recall  risk:high  refs:483 (confirmed 406 / code 483 / mentions 2284)  complexity:20 …
 ```
 
 ### `get <id> [--no-log]`
@@ -215,7 +215,7 @@ aurora's validated **calibration** (risk thresholds, `skip_names`, complexity fo
 into clean ESM code — it does not call aurora or any LSP. Our own enhancements ship in
 the published package and the hook gets all of them:
 
-- **Risk calibration** (slice 5a) — `max(tree-sitter-resolved, rg -w count)` bucketed
+- **Risk calibration** (slice 5a) — `max(tree-sitter-resolved, rg -w code mentions)` bucketed (comments, docstrings, string text and docs not counted),
   ≤2 / 3–10 / 11+, borrowed from aurora's `lsp_tool` but with LSP dropped.
 - **Barrel / path-alias resolution** (slice 5b, `src/tsalias.js`) — impact resolves
   renamed barrel / path-alias callers on demand (impact-only; recall ranking unchanged).

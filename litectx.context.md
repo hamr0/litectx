@@ -617,9 +617,10 @@ dangerous direction — so the other same-name defs are named in a hedge (`1 oth
 Impact = {
   symbol: string,
   defs: { path: string, startLine: number, endLine: number }[],  // every definition (over-count: all)
-  refCount: number,     // max(confirmed, mentions) — the over-count-safe blast radius
+  refCount: number,     // max(confirmed, codeMentions) — the over-count-safe blast radius
   confirmed: number,    // tree-sitter-confirmed external call sites
-  mentions: number,     // external `rg -w` word occurrences (the safety floor)
+  mentions: number,     // external `rg -w` word occurrences, all of them
+  codeMentions: number, // mentions minus comments, docstrings, string text and docs files (the safety floor)
   risk: "low" | "medium" | "high",   // bucket on refCount: ≤2 / 3–10 / 11+
   complexity: number,   // cyclomatic-ish decision-point count (max over defs)
   callers: { path: string, line: number, symbol: string | null, alias?: string }[],  // confirmed call sites (incl. bare `@decorator` applications; `alias` set when reached via a renamed barrel re-export)
@@ -631,26 +632,32 @@ Impact = {
 
 **The safety model (§7.2) is the whole point.** Over-count is safe (over-cautious); under-count is
 dangerous (a false "isolated → safe" breaks hidden consumers). So:
-- `refCount` is `max(confirmed, mentions)` — the **looser** signal wins, never the smaller one.
+- `refCount` is `max(confirmed, codeMentions)` — the **looser** signal wins, never the smaller one.
+  **Risk counts code only.** Comments, docstrings, plain string text, and mentions in indexed files with
+  no code grammar (`.md`, config) are reported in `mentions` but not counted. A whole-literal string key
+  (`x["name"]`, event names) counts, and so does anything that could not be classified (past the
+  300-file confirm cap, unreadable or unparsable). A name used only inside a longer string (e.g.
+  `mock.patch("pkg.mod.name")`) is string text and is **not** counted; the hedges are the only trace.
   Resolution is by **name only** (no receiver typing — that's the LSP we don't have), so a common
   method name reads as higher-risk. That is intended: cautious, not precise (calibration borrowed
   from aurora's `lsp_tool`, thresholds ≤2/3–10/11+).
 - **"isolated / low-risk" is never silent.** When `refCount` is 0 or all mentions are unconfirmed,
-  `hedges` explains why — an unconfirmed mention is *counted, not dropped* ("unresolved ≠ absent"),
+  `hedges` explains why — an unconfirmed code mention is *counted, not dropped* ("unresolved ≠ absent"),
+  a symbol with only comment/docs mentions says `no code references; N mention(s) only in comments/docs
+  (not counted: …) — review candidate, NOT a confirmed isolation`,
   and an exported/public name is flagged for invisible external consumers. A clean isolation verdict
   is never returned; it's always a hedged *review candidate*.
-- **Unconfirmed mentions say what they are.** When mentions are counted but not confirmed as calls,
+- **Unconfirmed mentions say what they are.** When code mentions are counted but not confirmed as calls,
   one hedge breaks them down by syntax kind — e.g. `12 mention(s) couldn't be confirmed as calls:
-  5 passed as a value, 4 import, 3 string key (+40 in comments/strings)`. It also fires when other
-  callers *were* confirmed (so a risk bucket raised by callbacks, imports or string keys is
-  explainable), but stays quiet when the only extras are comments/strings. Explanatory only:
-  `refCount`, `mentions` and `risk` are unchanged. Mentions in indexed files with no code grammar (`.md`, config) are
-  reported as "N in docs (.md)" and treated like comment/string noise; only mentions past the 300-file
-  confirm cap or in an unreadable/unparsable file are "not classified". JS/TS `new Foo()` counts as a confirmed call of
-  `Foo` (like `Foo()`).
+  5 passed as a value, 4 import, 3 string key — counted, not dropped (§7.2) (not counted: 40 in
+  comments/strings, 8 in docs (.md))`. It also fires when other callers *were* confirmed (so a risk
+  bucket raised by callbacks, imports or string keys is explainable), but stays quiet when the only
+  extras are comments/strings/docs. CommonJS `module.exports = { a }` / `exports.a = a` lines and
+  `export default a` count as `export`. JS/TS `new Foo()` counts as a confirmed call of `Foo` (like
+  `Foo()`).
 - **A file that fails to parse is named.** If tree-sitter cannot parse a candidate file during the
   confirm pass, one hedge lists it (`1 file(s) couldn't be parsed (a.js) — their mentions are counted
-  but calls not confirmed`). `refCount`/`risk` are unchanged.
+  but calls not confirmed`). Those mentions all stay counted.
 - **Renamed barrel / path-alias re-exports are resolved** (slice 5b). A symbol reached only as a
   renamed re-export — `export { default as Panel } from "./impl"`, imported via a tsconfig `paths`
   alias and called as `Panel()` — is invisible to a name-only sweep; `impact()` follows the barrel

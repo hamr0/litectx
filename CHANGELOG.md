@@ -7,7 +7,13 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Changed
+
+- **`impact()` risk now counts code only.** `refCount` is `max(confirmed, codeMentions)` instead of `max(confirmed, mentions)`: comments, docstrings, plain string text and docs/config files (`.md`) are shown but no longer counted, so **a symbol may read lower than before**. String keys and anything that could not be classified still count. A symbol whose only mentions are noise is still hedged ("no code references … NOT a confirmed isolation"). A name inside a longer string (e.g. `mock.patch("pkg.mod.name")`) is not counted. `mentions` is unchanged; new `Impact.codeMentions`; the CLI and hook header read `(confirmed N / code N / mentions N)`. The unconfirmed-mentions hedge ends `(not counted: …)`. Docs files no longer use up the 300-file confirm cap, and files are confirmed in path order, so which ones fall past the cap is stable.
+
 ### Fixed
+
+- `impact()`: CommonJS `module.exports = { a }`, `module.exports.a = a`, `exports.a = a`, `module.exports = a` and `export default a` are labelled `export`, not "passed as a value".
 
 - `impact()`: JS/TS `new Foo()` (`new_expression`) now counts as a confirmed call of `Foo` — a class only ever constructed read as many mentions and zero confirmed callers.
 - The chunker never freed its tree-sitter trees (`tree.delete()`): they live on the WASM heap, which the GC does not reclaim. About 1,100 `callSitesOf` calls on a 175 KB file grew the heap to ~2 GB and the runtime hit `Aborted()`; every later call then silently returned no call sites — an UNDER-count of `impact()` callers. All parse sites now free their trees; 5,000 calls hold at ~120 MB.
@@ -16,10 +22,10 @@ All notable changes to this project are documented here, following
 
 - `impact()`: `importedBy` — repo-relative files that import the symbol (called or not, incl. via a barrel alias), sorted, def file excluded. CLI prints `imported-by` lines; the MCP tool returns it in the result.
 - `impact(symbol, { file })` / `litectx impact <symbol> --file <path>` / MCP `file`: assess one of several same-name definitions. Callers stay name-based (never dropped); a hedge names the other definitions. Several definitions without `file` get the same kind of hedge.
-- `impact()`: a hedge names files that failed to parse during caller confirmation (`N file(s) couldn't be parsed (…) — their mentions are counted but calls not confirmed`). `refCount`, `mentions` and `risk` unchanged.
+- `impact()`: a hedge names files that failed to parse during caller confirmation (`N file(s) couldn't be parsed (…) — their mentions are counted but calls not confirmed`).
 - Pre-edit hook (`integrations/claude/pre-edit-impact.mjs`) also runs on `MultiEdit` (each edit's enclosing symbol) and `Write` over an existing file (symbols it changes or removes, up to 3, highest blast radius first); `litectx setup` now installs the matcher `Edit|MultiEdit|Write` and upgrades an older `Edit`-only entry in place (a group shared with another hook is split, leaving that hook's matcher untouched). `litectx status` label updated.
-- `impact()`: mentions in docs/config files with no code grammar (`.md`) are labelled "N in docs (.md)" instead of "not classified (… confirm cap or unreadable)", and count as noise (no hedge beside confirmed callers). `refCount`, `mentions`, `risk` unchanged.
-- `impact()`: one hedge now explains mentions that are counted but not confirmed as calls, by kind (`5 passed as a value, 4 import, 3 string key (+40 in comments/strings)`), also when other callers were confirmed. `refCount`, `mentions` and `risk` are unchanged.
+- `impact()`: mentions in docs/config files with no code grammar (`.md`) are labelled "N in docs (.md)" instead of "not classified (… confirm cap or unreadable)", and count as noise (no hedge beside confirmed callers).
+- `impact()`: one hedge now explains mentions that are counted but not confirmed as calls, by kind (`5 passed as a value, 4 import, 3 string key (+40 in comments/strings)`), also when other callers were confirmed.
 
 ### Docs
 

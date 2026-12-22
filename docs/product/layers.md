@@ -490,7 +490,7 @@ flowchart TD
   RG -->|"rg not on PATH"| TH["throw RipgrepMissingError"]
   RG --> CF["confirm each candidate file with tree-sitter call sites<br/>(first 300 files)"]
   CF --> AL["also find callers reaching it through a re-export alias"]
-  AL --> RC["refCount = max(confirmed calls, rg mentions)"]
+  AL --> RC["refCount = max(confirmed calls, code mentions)"]
   RC --> RB["risk: 2 or fewer low, 3 to 10 medium, 11+ high"]
   RB --> HG["hedges: never a bare 'isolated'"]
 ```
@@ -500,7 +500,7 @@ flowchart TD
 3. Callers: `rg -F -w --json` for the name (`src/impact.js:239-241`), minus hits inside the definition itself
    (`src/impact.js:155-156`), then tree-sitter confirms real call sites in up to 300 files (`src/impact.js:85,167-181`).
    Re-export aliases are checked separately (`src/impact.js:189-191,279`).
-4. `refCount` is the larger of confirmed calls and raw mentions; the bucket comes from that (`src/impact.js:194-195`).
+4. `refCount` is the larger of confirmed calls and code mentions (rg hits minus comments, docstrings, string text and docs files); the bucket comes from that.
    Over-counting is deliberate: a false "isolated" is the one dangerous answer.
 5. Zero references produces a hedge saying "review candidate, not a confirmed isolation" (`src/impact.js:208-214`).
 6. A missing `rg` throws (`src/impact.js:29`, `src/impact.js:66`). `recall`, `index`, and `get` never use `rg`.

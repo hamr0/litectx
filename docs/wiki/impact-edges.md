@@ -33,7 +33,8 @@ no agent-level quality over approximate structure plus reading code
 
 `impact()` is built on demand, not persisted: callees come from a tree-sitter
 walk of the symbol's body; callers come from an `rg -w` sweep confirmed against
-tree-sitter; risk is `max(confirmed, mentions)` bucketed at thresholds `≤2` low,
+tree-sitter; risk is `max(confirmed, codeMentions)` (rg mentions minus comments,
+docstrings, string text and docs files; unclassified stays in) bucketed at thresholds `≤2` low,
 `3-10` medium, `11+` high, plus a complexity signal and the anti-false-isolation
 hedges described below. (A `type='call'` edge row is reserved in schema for a
 future persist-if-slow optimization, but is not active in v1.) Validated on
