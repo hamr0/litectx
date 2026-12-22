@@ -607,6 +607,9 @@ the caller sweep can't run, and a silent 0-caller result would be a §7.2 false 
 dangerous error), so `impact()` refuses rather than under-count. `recall()`/`index()`/`get()` don't
 use `rg` and are unaffected.
 
+The sweep covers every indexed file: hidden directories (`.github/scripts/`) and tracked files that
+`.gitignore` matches (`git add -f`) included; untracked ignored files (`node_modules`, build output) are not.
+
 **`opts.file`** (repo-relative path; CLI `--file <path>`, MCP `file`) picks ONE definition when several
 share the name: `defs`, `callees` and `complexity` then describe only the def in that file (`null` if
 there is none). Callers and mentions stay **name-based** — never dropped, since under-count is the
@@ -620,11 +623,11 @@ Impact = {
   refCount: number,     // max(confirmed, codeMentions) — the over-count-safe blast radius
   confirmed: number,    // tree-sitter-confirmed external call sites
   mentions: number,     // external `rg -w` word occurrences, all of them
-  codeMentions: number, // mentions minus comments, docstrings, string text and docs files (the safety floor)
+  codeMentions: number, // mentions minus comments, docstrings, string text and prose files (the safety floor)
   risk: "low" | "medium" | "high",   // bucket on refCount: ≤2 / 3–10 / 11+
   complexity: number,   // cyclomatic-ish decision-point count (max over defs)
   callers: { path: string, line: number, symbol: string | null, alias?: string }[],  // confirmed call sites (incl. bare `@decorator` applications; `alias` set when reached via a renamed barrel re-export)
-  importedBy: string[], // repo-relative files that import it (called or not; incl. via a barrel alias); never the def file; sorted
+  importedBy: string[], // repo-relative files that import it (called or not; see below); never the def file; sorted
   callees: string[],    // intra-repo names this symbol calls (externals dropped)
   hedges: string[],     // §7.2 safety caveats — see below
 }
@@ -633,12 +636,13 @@ Impact = {
 **The safety model (§7.2) is the whole point.** Over-count is safe (over-cautious); under-count is
 dangerous (a false "isolated → safe" breaks hidden consumers). So:
 - `refCount` is `max(confirmed, codeMentions)` — the **looser** signal wins, never the smaller one.
-  **Risk counts code only.** Comments, docstrings, plain string text, and mentions in indexed files with
-  no code grammar (`.md`, config) are reported in `mentions` but not counted. A whole-literal string key
-  (`x["name"]`, event names) counts, and so does anything that could not be classified (past the
-  300-file confirm cap, unreadable or unparsable). A name used only inside a longer string (e.g.
-  `mock.patch("pkg.mod.name")`) is string text and is **not** counted; it shows only in `mentions` vs `codeMentions` (and in the hedge
-  when the symbol has no other code mention).
+  **Risk counts code only.** Comments, docstrings, plain string text, and mentions in prose files
+  (`.md`, `.markdown`, `.rst`, `.txt`) are reported in `mentions` but not counted. Inside a string, the
+  name counts when the whole literal is the name (`x["name"]`, event names), when it is joined into a
+  path (`mock.patch("pkg.mod.name")`, `"pkg.mod:name"`, `"#name"`) or written as a call
+  (`onclick="name()"`); in prose, and in an `import` / `require` file specifier, it does not. So does
+  anything that could not be classified: past the 300-file confirm cap, unreadable, unparsable, or a
+  file type with no parser (`.vue`, `.svelte`, `.html` … from a custom `include`).
   Resolution is by **name only** (no receiver typing — that's the LSP we don't have), so a common
   method name reads as higher-risk. That is intended: cautious, not precise (calibration borrowed
   from aurora's `lsp_tool`, thresholds ≤2/3–10/11+).
@@ -655,7 +659,13 @@ dangerous (a false "isolated → safe" breaks hidden consumers). So:
   bucket raised by callbacks, imports or string keys is explainable), but stays quiet when the only
   extras are comments/strings/docs. CommonJS `module.exports = { a }` / `exports.a = a` lines and
   `export default a` count as `export`. JS/TS `new Foo()` counts as a confirmed call of `Foo` (like
-  `Foo()`).
+  `Foo()`). When every code mention was confirmed, what was left out is still said in one short line:
+  `(not counted: 6 in comments/strings)`.
+- **`importedBy` also reads the import graph.** Besides files whose mention is an import (incl. via a
+  barrel alias), it lists files with an import edge to a def file that mention the symbol at all, or that
+  take the module whole (`import * as ns`, `const m = require(…)`, a default import of a default
+  export). It does not change the risk. Python files that import a module and never write the name are
+  not listed.
 - **A JSX render is a call** (`.tsx` / `.jsx` / JSX in `.js`). `<Widget />`, `<Widget>…</Widget>` and
   `<ui.Widget />` are confirmed calls of `Widget`; the `</Widget>` closing tag is not counted again. A
   lowercase plain tag (`<div>`, `<button>`) is an HTML element, never a confirmed call.
