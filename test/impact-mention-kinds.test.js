@@ -1,6 +1,6 @@
 // impact() explains the mentions it counts but could not confirm as calls (src/mentions.js): ONE
-// hedge, by syntactic kind — also when other callers WERE confirmed (previously silent). Explanatory
-// only: refCount / risk / mentions are never changed by it (over-count stays, §7.2).
+// hedge, by syntactic kind — also when other callers WERE confirmed (previously silent). Comment,
+// docstring, string-text and docs mentions are noise: shown, but left out of refCount / risk (§7.2).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -24,6 +24,7 @@ async function impactOf(files, symbol) {
 
 const LIB = ["export function target() {", "  return 1;", "}"];
 const hedgeOf = (r) => r.hedges.find((h) => /couldn't be confirmed as calls/.test(h));
+const zeroHedgeOf = (r) => r.hedges.find((h) => /NOT a confirmed isolation/.test(h));
 
 test("unconfirmed mentions are explained by kind even when callers WERE confirmed (import / value / string key)", async () => {
   const r = await impactOf(
@@ -70,12 +71,14 @@ test("comment / string-text noise is summarised, and alone it does NOT hedge bes
   assert.equal(quiet.confirmed, 1);
   assert.equal(quiet.mentions, 5);
   assert.equal(hedgeOf(quiet), undefined, "only comments/strings/regex/template text beside a confirmed caller: nothing actionable");
-  // …but with nothing confirmed the same noise is hedged (the old confirmed===0 semantics, never silent)
+  assert.equal(quiet.codeMentions, 1);
+  // …but with nothing confirmed the same noise is hedged (never a silent verdict)
   const lonely = await impactOf({ ...files, "use.js": files["use.js"].filter((l) => !l.includes("return target()")) }, "target");
   assert.equal(lonely.confirmed, 0);
-  const h = hedgeOf(lonely);
-  assert.ok(h, "mentions with zero confirmed callers are still hedged");
-  assert.match(h, /all 4 in comments\/strings/);
+  assert.equal(lonely.refCount, 0);
+  const h = zeroHedgeOf(lonely);
+  assert.ok(h, "noise-only symbol is still hedged");
+  assert.match(h, /no code references; 4 mention\(s\) only in comments\/docs \(not counted: 4 in comments\/strings\)/);
 });
 
 test("CJS `const { X } = require(…)` is an import, not an unknown", async () => {
@@ -89,7 +92,7 @@ test("CJS `const { X } = require(…)` is an import, not an unknown", async () =
   assert.doesNotMatch(h, /other/);
 });
 
-test("kinds never change the over-count: refCount / risk / mentions are exactly max(confirmed, mentions)", async () => {
+test("actionable kinds are all counted: refCount is every code mention, not just confirmed calls", async () => {
   const r = await impactOf(
     { "lib.js": LIB, "use.js": ["register(target);", "register(target);", "register(target);"] },
     "target"
@@ -108,12 +111,14 @@ test("mentions in .md docs are labelled as docs — never 'not classified' / con
   };
   const quiet = await impactOf(code, "target");
   assert.equal(quiet.confirmed, 1);
-  assert.equal(quiet.mentions, 3, "1 call + 2 doc lines still counted (over-count stays)");
+  assert.equal(quiet.mentions, 3, "1 call + 2 doc lines");
+  assert.equal(quiet.codeMentions, 1, "docs lines not counted");
   assert.equal(hedgeOf(quiet), undefined, "docs mentions beside a confirmed caller are noise");
   // nothing confirmed: the hedge fires and says docs, not the cap
   const lonely = await impactOf({ ...code, "use.js": ["export const x = 1;"] }, "target");
   assert.equal(lonely.confirmed, 0);
-  const h = hedgeOf(lonely);
+  assert.equal(lonely.refCount, 0);
+  const h = zeroHedgeOf(lonely);
   assert.ok(h, "never a silent verdict");
   assert.match(h, /2 in docs \(\.md\)/);
   assert.doesNotMatch(h, /not classified|confirm cap/);
@@ -139,4 +144,52 @@ test("CommonJS export lines and `export default name` are exports, not values pa
   // a plain object / argument is still a value
   const r = await impactOf({ "lib.js": LIB, "use.js": ["register({ target });", "const t = { go: target };"] }, "target");
   assert.match(hedgeOf(r), /2 passed as a value/);
+});
+
+// inheritedBlocker shape: one real call, plus a name that prose keeps repeating
+const BUSY = {
+  "lib.js": LIB,
+  "use.js": ['import { target } from "./lib.js";', "export function run() {", "  return target();", "}", "// target a", "// target b", "/* target c */", 'export const m = "see target here";'],
+  "NOTES.md": Array.from({ length: 8 }, (_, i) => `target note ${i}`),
+};
+
+test("comments, strings and docs are shown but not counted: 1 caller reads low, not high", async () => {
+  const r = await impactOf(BUSY, "target");
+  assert.equal(r.mentions, 14, "all hits stay on `mentions`");
+  assert.equal(r.codeMentions, 2, "import + call");
+  assert.equal(r.refCount, 2);
+  assert.equal(r.risk, "low");
+  assert.match(hedgeOf(r), /^1 mention\(s\) couldn't be confirmed as calls: 1 import — .*\(not counted: 4 in comments\/strings, 8 in docs \(\.md\)\)$/);
+});
+
+test("a whole-literal string key still counts", async () => {
+  const r = await impactOf({ "lib.js": LIB, "use.js": ['run["target"]();', 'on("target", 1);', 'on("target", 2);'] }, "target");
+  assert.equal(r.codeMentions, 3);
+  assert.equal(r.refCount, 3);
+  assert.equal(r.risk, "medium");
+});
+
+test("zero code references with only docs/comment mentions is hedged, never a silent isolation", async () => {
+  const r = await impactOf({ "lib.js": ["function target() {", "  return 1;", "}"], "a.js": ["// target"], "README.md": ["target", "target", "target"] }, "target");
+  assert.equal(r.refCount, 0);
+  assert.equal(r.confirmed, 0);
+  assert.equal(r.risk, "low");
+  assert.equal(r.mentions, 4);
+  assert.match(zeroHedgeOf(r), /^no code references; 4 mention\(s\) only in comments\/docs \(not counted: 1 in comments\/strings, 3 in docs \(\.md\)\) — review candidate, NOT a confirmed isolation \(§7\.2\)$/);
+});
+
+test("an exported symbol whose only mentions are noise still gets the public-name hedge", async () => {
+  const r = await impactOf({ "lib.js": LIB, "README.md": ["target"] }, "target");
+  assert.ok(r.hedges.some((h) => /exported \/ public name/.test(h)));
+});
+
+test("mentions past the confirm cap stay counted; docs files don't use up the cap", async () => {
+  const files = { "lib.js": LIB };
+  for (let i = 100; i < 405; i++) files[`c${i}.js`] = ["// target"];
+  for (let i = 0; i < 5; i++) files[`a${i}.md`] = ["target"];
+  const r = await impactOf(files, "target");
+  assert.equal(r.mentions, 310);
+  assert.equal(r.codeMentions, 5, "300 comments parsed and dropped, 5 past the cap counted; docs never counted");
+  assert.match(hedgeOf(r), /5 not classified/);
+  assert.ok(r.hedges.some((h) => /capped at 300 files \(305 code files mention it\)/.test(h)));
 });

@@ -287,7 +287,7 @@ async function main() {
       console.error(`litectx: '${symbol}' is not defined${opts.file ? ` in ${opts.file}` : ""} in the index`);
       process.exit(1);
     }
-    console.log(`${r.symbol}\trisk:${r.risk}\trefs:${r.refCount} (confirmed ${r.confirmed} / mentions ${r.mentions})\tcomplexity:${r.complexity}`);
+    console.log(`${r.symbol}\trisk:${r.risk}\trefs:${r.refCount} (confirmed ${r.confirmed} / code ${r.codeMentions} / mentions ${r.mentions})\tcomplexity:${r.complexity}`);
     for (const d of r.defs) console.log(`  def\t${d.path}:${d.startLine + 1}`);
     if (r.callees.length) console.log(`  calls\t${r.callees.join(", ")}`);
     for (const f of r.importedBy) console.log(`  imported-by\t${f}`);

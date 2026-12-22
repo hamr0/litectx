@@ -133,7 +133,7 @@ try {
   if (ctx.size() > 0) {
     for (const sym of [...symbols].slice(0, tool === "Write" ? MAX_CANDIDATES : MAX_SYMBOLS * 3)) {
       const r = await ctx.impact(sym, { file: relative(ctx.root, file) });
-      if (r && (tool !== "Write" || r.refCount > 0)) found.push(r);
+      if (r && (tool !== "Write" || r.refCount > 0 || r.mentions > 0)) found.push(r);
     }
   }
 } catch {
@@ -144,7 +144,7 @@ if (!found.length) bail();
 found.sort((a, b) => b.refCount - a.refCount);
 
 const describe = (r) => {
-  let msg = `litectx impact — '${r.symbol}' risk:${r.risk.toUpperCase()} · ${r.refCount} refs (confirmed ${r.confirmed} / mentions ${r.mentions}) · complexity ${r.complexity}`;
+  let msg = `litectx impact — '${r.symbol}' risk:${r.risk.toUpperCase()} · ${r.refCount} refs (confirmed ${r.confirmed} / code ${r.codeMentions} / mentions ${r.mentions}) · complexity ${r.complexity}`;
   if (r.importedBy.length) msg += `\nimported-by: ${r.importedBy.slice(0, 8).join(", ")}${r.importedBy.length > 8 ? `, +${r.importedBy.length - 8} more` : ""}`;
   if (r.callers.length) {
     const shown = r.callers

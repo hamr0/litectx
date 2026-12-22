@@ -7,7 +7,9 @@
 // never understate it silently — "isolated / low-risk" only ships HEDGED.
 //
 // Risk calibration is borrowed from aurora's `lsp_tool` (carry the numbers, not the LSP): bucket on
-// max(confirmed callers, external rg mentions) at thresholds ≤2 / 3–10 / 11+ (ledger §9).
+// max(confirmed callers, external CODE mentions) at thresholds ≤2 / 3–10 / 11+ (ledger §9). Code
+// mentions = rg mentions minus comments, docstrings, string text and docs/config files; anything we
+// could not classify stays in (over-count safe).
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -81,8 +83,9 @@ function runRg(args, maxBuffer) {
 const SKIP_CALLEES = new Set(["constructor", "toString", "valueOf", "__init__", "__call__", "self", "super"]);
 
 // Confirming callers re-parses each candidate file; bound the work for a pathologically common name.
-// The `rg` mention floor stays exact regardless, so the risk bucket is never capped — only the named
-// caller LIST is (and we hedge when it is).
+// Mentions in files past the cap stay counted (unclassified = code), so the cap never lowers the risk
+// bucket — only the named caller LIST is cut (and we hedge when it is). Docs files need no parse and
+// don't use up the cap.
 const CONFIRM_FILE_CAP = 300;
 
 /**
@@ -108,9 +111,11 @@ export function riskBucket(n) {
  * @typedef {Object} Impact
  * @property {string} symbol
  * @property {{ path: string, startLine: number, endLine: number }[]} defs  every definition (over-count: all of them)
- * @property {number} refCount    max(confirmed, mentions) — the over-count-safe blast radius
+ * @property {number} refCount    max(confirmed, codeMentions) — the over-count-safe blast radius
  * @property {number} confirmed   tree-sitter-confirmed external call sites
- * @property {number} mentions    external `rg -w` word occurrences (the safety floor)
+ * @property {number} mentions    external `rg -w` word occurrences, all of them (not all counted in refCount)
+ * @property {number} codeMentions  `mentions` minus comments, docstrings, string text and docs/config files;
+ *   string keys, unclassified and unparsable-file mentions stay in (safety floor)
  * @property {"low"|"medium"|"high"} risk
  * @property {number} complexity  cyclomatic-ish (max over defs)
  * @property {Caller[]} callers   confirmed call sites (may be capped — see hedges)
@@ -186,23 +191,25 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   const unparsed = new Set();
   /** @type {Set<string>} files that import `symbol` (an `import` mention, or reached via a barrel alias) */
   const importers = new Set();
-  const candidateFiles = [...byFile.entries()];
-  const confirmFiles = candidateFiles.slice(0, CONFIRM_FILE_CAP);
-  if (candidateFiles.length > CONFIRM_FILE_CAP) {
-    hedges.push(`caller list capped at ${CONFIRM_FILE_CAP} files (${candidateFiles.length} mention it); the risk count is the exact mention floor and is not capped`);
-  }
-  // unconfirmed mentions, by syntactic kind (explanatory only — refCount/risk never read this)
+  // sorted: which files fall past the cap must not depend on rg's parallel output order
+  const candidateFiles = [...byFile.entries()].sort(([a], [b]) => (a < b ? -1 : 1));
+  let codeFiles = 0;
+  // unconfirmed mentions, by syntactic kind; the NOISE_KINDS among them are not counted in refCount
   /** @type {Record<string, number>} */
   const kinds = {};
   // mentions we could not classify: files past the cap, unreadable, or unparsable
-  let unclassified = candidateFiles.slice(CONFIRM_FILE_CAP).reduce((n, [, f]) => n + f.positions.length, 0);
+  let unclassified = 0;
   // mentions in indexed files with no code grammar (.md, .json, ...): prose/config, not a call site
   const docs = { n: 0, exts: new Set() };
-  for (const [rel, { abs, positions }] of confirmFiles) {
+  for (const [rel, { abs, positions }] of candidateFiles) {
     const lang = langForExt(extname(rel).toLowerCase());
     if (!lang) {
       docs.n += positions.length;
       docs.exts.add(extname(rel).toLowerCase());
+      continue;
+    }
+    if (++codeFiles > CONFIRM_FILE_CAP) {
+      unclassified += positions.length;
       continue;
     }
     let body;
@@ -223,6 +230,10 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
     }
   }
 
+  if (codeFiles > CONFIRM_FILE_CAP) {
+    hedges.push(`caller list capped at ${CONFIRM_FILE_CAP} files (${codeFiles} code files mention it); mentions past the cap stay counted in the risk`);
+  }
+
   // ---- §7.2 slice 5b: callers that reach `symbol` under a re-exported alias (barrel + path
   // alias). A name-only sweep can't see these — the crux false-isolation mode. Adds callers only
   // (over-count safe); attributes each to the alias it travelled under. ----
@@ -230,8 +241,16 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   for (const c of aliasCalls) callers.push(c);
 
   const confirmed = callers.length;
+  // Subtract only what we positively classified as noise, so anything unknown stays counted.
+  let noise = 0;
+  for (const [k, c] of Object.entries(kinds)) if (NOISE_KINDS.has(k)) noise += c;
+  const codeMentions = mentions - noise - docs.n;
+  const notCounted = [
+    noise ? `${noise} in comments/strings` : "",
+    docs.n ? `${docs.n} in docs (${[...docs.exts].sort().join(" ")})` : "",
+  ].filter(Boolean).join(", ");
   // Over-count-safe blast radius: the larger of the two signals (aurora's max(used_by, text)).
-  const refCount = Math.max(confirmed, mentions);
+  const refCount = Math.max(confirmed, codeMentions);
   const risk = riskBucket(refCount);
 
   // A symbol reachable only under a re-export alias would otherwise read as isolated — surface the
@@ -242,9 +261,9 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   }
 
   // ---- §7.2 safety net: never a silent "isolated" ----
-  // Mentions the confirm pass did not bind are counted in refCount (over-count, safe) — say WHAT they
-  // are, also when other callers WERE confirmed (else 28/200 sampled risk buckets rose silently).
-  const hedge = unconfirmedHedge(kinds, unclassified, confirmed, docs);
+  // Code mentions the confirm pass did not bind are counted in refCount (over-count, safe) — say WHAT
+  // they are, also when other callers WERE confirmed (else 28/200 sampled risk buckets rose silently).
+  const hedge = unconfirmedHedge(kinds, unclassified, notCounted);
   if (hedge) hedges.push(hedge);
   if (unparsed.size) {
     const list = [...unparsed].sort();
@@ -252,13 +271,16 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
     hedges.push(`${list.length} file(s) couldn't be parsed (${shown}) — their mentions are counted but calls not confirmed`);
   }
   if (refCount === 0) {
-    // The only dangerous act is a false "isolated". Hedge every such verdict (§7.2). Note: a string
-    // mention (reflection / dynamic dispatch) would already make `mentions > 0`, so reaching here
-    // means rg found NOTHING outside the definition — genuinely no static reference.
+    // The only dangerous act is a false "isolated". Hedge every such verdict (§7.2). A whole-literal
+    // string (reflection / dynamic dispatch) is a code mention and can't reach here; comment, longer
+    // string and docs mentions can, so the hedge names them.
     if (looksExternallyReachable(symbol, defs)) {
       hedges.push(`exported / public name — external consumers aren't statically visible`);
     }
-    hedges.push(`no references found outside its definition — review candidate, NOT a confirmed isolation (§7.2)`);
+    const found = notCounted
+      ? `no code references; ${mentions} mention(s) only in comments/docs (not counted: ${notCounted})`
+      : "no references found outside its definition";
+    hedges.push(`${found} — review candidate, NOT a confirmed isolation (§7.2)`);
   }
 
   return {
@@ -267,6 +289,7 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
     refCount,
     confirmed,
     mentions,
+    codeMentions,
     risk,
     complexity,
     callers,
@@ -278,36 +301,26 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
 
 /**
  * The one hedge explaining mentions that are counted but not confirmed as calls, or null when there is
- * nothing to say (every mention confirmed, or only comment/string text beside confirmed callers).
- * Still fires when NOTHING was confirmed, so a mention-only symbol never reads as a clean silence.
+ * none (comment/string/docs noise is not counted; a symbol with nothing but noise gets the zero-refs
+ * hedge instead).
  * @param {Record<string, number>} kinds  unconfirmed mentions by kind
  * @param {number} unclassified           mentions in files we could not classify (cap / unreadable)
- * @param {number} confirmed
- * @param {{ n: number, exts: Set<string> }} docs  mentions in files with no code grammar (docs/config); noise, like comments
+ * @param {string} notCounted             summary of the noise left out of refCount, "" if none
  * @returns {string|null}
  */
-function unconfirmedHedge(kinds, unclassified, confirmed, docs) {
-  let noise = 0;
+function unconfirmedHedge(kinds, unclassified, notCounted) {
   let actionable = 0;
-  for (const [k, c] of Object.entries(kinds)) {
-    if (NOISE_KINDS.has(k)) noise += c;
-    else actionable += c;
-  }
-  const total = noise + docs.n + actionable + unclassified;
+  for (const [k, c] of Object.entries(kinds)) if (!NOISE_KINDS.has(k)) actionable += c;
+  const total = actionable + unclassified;
   if (total === 0) return null;
-  if (actionable === 0 && unclassified === 0 && confirmed > 0) return null; // only comments/strings
   const parts = Object.keys(KIND_LABELS)
     .filter((k) => kinds[k])
     .map((k) => `${kinds[k]} ${KIND_LABELS[k]}`);
   // kinds not in the label table (defensive: a new kind must never vanish from the count)
   for (const k of Object.keys(kinds)) if (!NOISE_KINDS.has(k) && !(k in KIND_LABELS)) parts.push(`${kinds[k]} ${k}`);
   if (unclassified) parts.push(`${unclassified} not classified (beyond the ${CONFIRM_FILE_CAP}-file confirm cap or unreadable)`);
-  let detail = parts.join(", ");
-  const tail = [];
-  if (noise) tail.push(`${noise} in comments/strings`);
-  if (docs.n) tail.push(`${docs.n} in docs (${[...docs.exts].sort().join(" ")})`);
-  if (tail.length) detail += `${detail ? " " : ""}${actionable + unclassified ? "(+" : "(all "}${tail.join(", ")})`;
-  return `${total} mention(s) couldn't be confirmed as calls: ${detail} — counted, not dropped (§7.2)`;
+  const tail = notCounted ? ` (not counted: ${notCounted})` : "";
+  return `${total} mention(s) couldn't be confirmed as calls: ${parts.join(", ")} — counted, not dropped (§7.2)${tail}`;
 }
 
 /**

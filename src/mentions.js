@@ -1,12 +1,12 @@
 // Mention classifier for impact() — "what IS this `rg -w` hit that tree-sitter did not confirm as a
 // call?" Every name occurrence the confirm pass leaves unbound is classified from its syntax-tree
 // position into a KIND, so impact can say WHY a mention is counted (an import, a callback passed as a
-// value, a string key…) instead of leaving it silent. Explanatory only: it never changes refCount or
-// the risk bucket (over-count stays, §7.2). Pure node-inspection, no I/O; ported from the
+// value, a string key…) instead of leaving it silent. The NOISE_KINDS are left out of refCount and the
+// risk bucket; every other kind, and anything unclassified, stays counted (over-count safe, §7.2). Pure node-inspection, no I/O; ported from the
 // poc/caller-kinds-poc.mjs classifier (200-symbol sample over 4 repos) with its two known
 // misclassifications fixed (CJS `require` destructuring → import; regex / template fragments → noise).
 
-/** Kinds that are NOT code uses — text that merely contains the name. Summarised, not itemised. */
+/** Kinds that are NOT code uses — text that merely contains the name. Summarised, not itemised, not counted. */
 export const NOISE_KINDS = new Set(["comment", "docstring", "string_text"]);
 
 /** Human label per ACTIONABLE kind, in the order the hedge lists them (most change-relevant first). */

@@ -1,6 +1,6 @@
 // Slice 5 integration tests — the impact view (§7). Pins the on-demand blast-radius computation:
 // callees (tree-sitter walk), callers (rg -w + tree-sitter confirm) with enclosing symbols, the
-// max(confirmed, mentions) over-count-safe risk bucket (aurora thresholds ≤2/3–10/11+), complexity,
+// max(confirmed, codeMentions) over-count-safe risk bucket (aurora thresholds ≤2/3–10/11+), complexity,
 // and the §7.2 safety net — "isolated / low-risk" is NEVER a silent verdict.
 
 import { test } from "node:test";
@@ -111,14 +111,14 @@ test("callees are the intra-repo names a symbol calls (externals dropped)", asyn
   });
 });
 
-test("risk is max(confirmed, mentions) — over-count safe (§7.2)", async () => {
+test("risk is max(confirmed, codeMentions) — over-count safe (§7.2)", async () => {
   await withCtx(async (ctx) => {
     const r = await ctx.impact("helper");
     assert.ok(r);
     // mentions = the import specifier + 3 call sites = 4; confirmed = 3 call sites. The looser
     // floor (mentions) wins and drives the bucket — never the smaller, under-counting number.
     assert.equal(r.mentions, 4, "import line + 3 calls, def line excluded");
-    assert.equal(r.refCount, Math.max(r.confirmed, r.mentions), "refCount is the max of the two");
+    assert.equal(r.refCount, Math.max(r.confirmed, r.codeMentions), "refCount is the max of the two");
     assert.equal(r.refCount, 4);
     assert.equal(r.risk, "medium", "4 refs → medium");
   });
@@ -132,16 +132,16 @@ test("complexity counts decision points inside the symbol", async () => {
   });
 });
 
-test("an unconfirmed mention is counted, never dropped (§7.2 unresolved≠absent)", async () => {
+test("a comment-only mention is shown but not counted, and never reads as a silent isolation (§7.2)", async () => {
   await withCtx(async (ctx) => {
     const r = await ctx.impact("ghost");
     assert.ok(r, "ghost is defined (even if only named in a comment elsewhere)");
     assert.equal(r.confirmed, 0, "never actually called");
-    assert.equal(r.mentions, 1, "the comment mention is still counted");
-    assert.equal(r.refCount, 1, "so it is NOT reported as isolated");
+    assert.equal(r.mentions, 1, "the comment mention is still reported");
+    assert.equal(r.refCount, 0, "a comment is not a code reference");
     assert.ok(
-      r.hedges.some((h) => /couldn't be confirmed as calls/.test(h)),
-      "and the unconfirmed mention is hedged, not silently dropped"
+      r.hedges.some((h) => /only in comments\/docs.*NOT a confirmed isolation/.test(h)),
+      "and the verdict is hedged, naming the comment mention"
     );
   });
 });
