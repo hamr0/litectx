@@ -637,7 +637,8 @@ dangerous (a false "isolated → safe" breaks hidden consumers). So:
   no code grammar (`.md`, config) are reported in `mentions` but not counted. A whole-literal string key
   (`x["name"]`, event names) counts, and so does anything that could not be classified (past the
   300-file confirm cap, unreadable or unparsable). A name used only inside a longer string (e.g.
-  `mock.patch("pkg.mod.name")`) is string text and is **not** counted; the hedges are the only trace.
+  `mock.patch("pkg.mod.name")`) is string text and is **not** counted; it shows only in `mentions` vs `codeMentions` (and in the hedge
+  when the symbol has no other code mention).
   Resolution is by **name only** (no receiver typing — that's the LSP we don't have), so a common
   method name reads as higher-risk. That is intended: cautious, not precise (calibration borrowed
   from aurora's `lsp_tool`, thresholds ≤2/3–10/11+).
