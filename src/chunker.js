@@ -635,8 +635,8 @@ export async function reExportsOf(format, body) {
 /**
  * Import bindings of a file: `{ imported, source }` per name brought in by `import { imported }`
  * / `import { x as local }` (imported = the EXTERNAL name, matched against a barrel's exported
- * alias) and `import D from "s"` (imported = "default"). Namespace imports (`import * as ns`) are
- * omitted — member dispatch (`ns.x()`) is out of v1's name-only reach (over-count-safe miss).
+ * alias) and `import D from "s"` (imported = "default"). A whole-module take — `import * as ns` or
+ * `const m = require("s")` — reports imported = "*".
  * @param {string} format  "js" | "ts" | "tsx" (others → [])
  * @param {string} body
  * @returns {Promise<{ imported: string, source: string }[]>}
@@ -663,10 +663,16 @@ export async function importBindingsOf(format, body) {
               if (name) out.push({ imported: name.text, source });
             } else if (m.type === "identifier" && m.parent && m.parent.type === "import_clause") {
               out.push({ imported: "default", source }); // `import D from "s"`
+            } else if (m.type === "namespace_import") {
+              out.push({ imported: "*", source }); // `import * as ns from "s"`
             }
             for (let i = 0; i < m.namedChildCount; i++) scan(m.namedChild(i));
           })(n);
         }
+      } else if (n.type === "variable_declarator" && n.childForFieldName("name")?.type === "identifier") {
+        const v = n.childForFieldName("value"); // `const m = require("s")`: the whole module object
+        const arg = v?.childForFieldName("function")?.text === "require" ? v.childForFieldName("arguments")?.namedChild(0) : null;
+        if (arg?.type === "string") out.push({ imported: "*", source: stringText(arg) });
       }
       for (let i = 0; i < n.namedChildCount; i++) walk(n.namedChild(i));
     })(tree.rootNode);

@@ -253,6 +253,8 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   const aliasCalls = await aliasCallers(root, include, extra, symbol, defs, inOwnDef, importers, unparsed);
   for (const c of aliasCalls) callers.push(c);
 
+  await graphImporters(store, root, symbol, defs, byFile, importers);
+
   const confirmed = callers.length;
   // Subtract only what we positively classified as noise, so anything unknown stays counted.
   let noise = 0;
@@ -515,6 +517,48 @@ async function aliasCallers(root, include, extra, symbol, defs, inOwnDef, import
     }
   }
   return out;
+}
+
+/**
+ * Importers that only the persisted import graph can name: a file with an import edge to a def file
+ * that mentions `symbol` anywhere (renamed, module object `m.symbol`), or that takes the module whole —
+ * `import * as ns`, `const m = require()`, or a default import when `symbol` is the default export —
+ * and so may never write the name. Over-count safe; adds to `importedBy` only, never to the risk.
+ * @param {import("./store.js").Store} store
+ * @param {string} root
+ * @param {string} symbol
+ * @param {{ path: string }[]} defs
+ * @param {Map<string, unknown>} mentioning  files that mention `symbol`
+ * @param {Set<string>} importers            filled
+ */
+async function graphImporters(store, root, symbol, defs, mentioning, importers) {
+  const tsPaths = loadTsPaths(root);
+  const name = symbol.replace(/[$]/g, "\\$&");
+  const exportsAsDefault = new RegExp(
+    `(export\\s+default|module\\.exports\\s*=)\\s+((async\\s+)?(function\\b\\s*\\*?|class\\b)\\s*)?${name}(?![\\w$])|(?<![\\w$])${name}\\s+as\\s+default\\b`,
+  );
+  const read = (/** @type {string} */ rel) => {
+    try {
+      return readFileSync(join(root, rel), "utf8");
+    } catch {
+      return "";
+    }
+  };
+  for (const defPath of new Set(defs.map((d) => d.path))) {
+    const isDefault = exportsAsDefault.test(read(defPath));
+    for (const { id: rel } of store.related(defPath, { dir: "in" }).items) {
+      if (importers.has(rel)) continue;
+      if (mentioning.has(rel)) {
+        importers.add(rel);
+        continue;
+      }
+      const fmt = fmtOf(rel);
+      if (!fmt || !isJsTs(fmt)) continue;
+      const bindings = await importBindingsOf(fmt, read(rel));
+      const whole = bindings.filter((b) => b.imported === "*" || (isDefault && b.imported === "default"));
+      if (whole.some((b) => specResolvesTo(rel, b.source, defPath, tsPaths))) importers.add(rel);
+    }
+  }
 }
 
 // format tag for a repo-relative path, or null when no tree-sitter grammar applies.

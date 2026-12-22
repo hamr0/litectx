@@ -51,3 +51,29 @@ test("importedBy is [] when nothing imports it", async () => {
   const r = await impactOf({ "lib.js": ["export function target() {", "  return 1;", "}"] }, "target");
   assert.deepEqual(r.importedBy, []);
 });
+
+test("importedBy adds the graph's importers: namespace, CJS module, default, and module-object use", async () => {
+  const r = await impactOf(
+    {
+      "lib.js": ["export default function target() {", "  return 1;", "}", "export const other = 2;"],
+      "ns.js": ['import * as lib from "./lib.js";', "export const a = lib;"], // never writes the name
+      "cjs.js": ['const lib = require("./lib.js");', "module.exports = lib;"],
+      "def.js": ['import whatever from "./lib.js";', "export const b = () => whatever();"],
+      "use.js": ['import { other } from "./lib.js";', "export const c = other;"], // takes a different name only
+    },
+    "target"
+  );
+  assert.deepEqual(r.importedBy, ["cjs.js", "def.js", "ns.js"]);
+});
+
+test("importedBy: a default import is not an importer of a named export", async () => {
+  const r = await impactOf(
+    {
+      "lib.js": ["export function target() {", "  return 1;", "}", "export default 5;"],
+      "d.js": ['import five from "./lib.js";', "export const a = five;"],
+      "m.js": ['import def from "./lib.js";', "export const b = () => def.target();"], // mentions it
+    },
+    "target"
+  );
+  assert.deepEqual(r.importedBy, ["m.js"]);
+});
