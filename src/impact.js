@@ -277,6 +277,7 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   // they are, also when other callers WERE confirmed (else 28/200 sampled risk buckets rose silently).
   const hedge = unconfirmedHedge(kinds, unclassified, notCounted);
   if (hedge) hedges.push(hedge);
+  else if (notCounted && refCount) hedges.push(`(not counted: ${notCounted})`); // else it'd vanish unexplained
   if (unparsed.size) {
     const list = [...unparsed].sort();
     const shown = list.slice(0, 5).join(", ") + (list.length > 5 ? `, +${list.length - 5} more` : "");

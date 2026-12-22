@@ -72,6 +72,8 @@ test("comment / string-text noise is summarised, and alone it does NOT hedge bes
   assert.equal(quiet.mentions, 5);
   assert.equal(hedgeOf(quiet), undefined, "only comments/strings/regex/template text beside a confirmed caller: nothing actionable");
   assert.equal(quiet.codeMentions, 1);
+  // what was left out is still said, in one short line
+  assert.deepEqual(quiet.hedges.filter((x) => /not counted/.test(x)), ["(not counted: 4 in comments/strings)"]);
   // …but with nothing confirmed the same noise is hedged (never a silent verdict)
   const lonely = await impactOf({ ...files, "use.js": files["use.js"].filter((l) => !l.includes("return target()")) }, "target");
   assert.equal(lonely.confirmed, 0);
