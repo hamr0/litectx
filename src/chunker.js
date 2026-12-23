@@ -542,7 +542,7 @@ function confirmWalk(tree, lang, name) {
   const callT = new Set(lang.callTypes);
   const defT = new Set(lang.defTypes);
   const decoT = new Set(lang.decoratorTypes ?? []);
-  /** @type {{ line: number, enclosing: string|null, member?: true }[]} */
+  /** @type {{ line: number, enclosing: string|null, member?: true, viaSuper?: true }[]} */
   const sites = [];
   /** @type {Map<number, [number, number]>} */
   const ids = new Map();
@@ -550,7 +550,9 @@ function confirmWalk(tree, lang, name) {
     if (callT.has(n.type) && calleeName(calleeNode(n)) === name) {
       const c = calleeNode(n);
       const member = c.type === "member_expression" || c.type === "attribute"; // `obj.name()`
-      sites.push({ line: n.startPosition.row, enclosing: enclosingDef(n, defT), ...(member && { member }) });
+      const obj = member ? c.childForFieldName("object") : null; // `super.name()` / Python `super().name()`
+      const viaSuper = obj?.type === "super" || (obj?.type === "call" && obj.childForFieldName("function")?.text === "super");
+      sites.push({ line: n.startPosition.row, enclosing: enclosingDef(n, defT), ...(member && { member }), ...(viaSuper && { viaSuper }) });
       ids.set(n.id, [c.startIndex, c.endIndex]);
     } else if (decoT.has(n.type)) {
       // a bare `@name` / `@a.name` decorator APPLIES (= calls) `name` at decoration time. Skip the
@@ -575,7 +577,7 @@ function confirmWalk(tree, lang, name) {
  * @param {string} name    callee name to confirm
  * @param {{ failed?: boolean }} [status]  set `failed = true` when the file could not be parsed (the `[]` is then
  *   "unknown", not "no calls")
- * @returns {Promise<{ line: number, enclosing: string|null, member?: true }[]>}  line is 0-based
+ * @returns {Promise<{ line: number, enclosing: string|null, member?: true, viaSuper?: true }[]>}  line is 0-based
  */
 export async function callSitesOf(format, body, name, status) {
   const lang = LANGDEFS[format];
@@ -605,7 +607,7 @@ export async function callSitesOf(format, body, name, status) {
  * @param {string} body
  * @param {string} name
  * @param {{ row: number, col: number }[]} mentions
- * @returns {Promise<{ sites: { line: number, enclosing: string|null, member?: true }[], kinds: Record<string, number> | null, closingTags?: number, failed?: boolean }>}
+ * @returns {Promise<{ sites: { line: number, enclosing: string|null, member?: true, viaSuper?: true }[], kinds: Record<string, number> | null, closingTags?: number, failed?: boolean }>}
  */
 export async function callSitesAndMentions(format, body, name, mentions) {
   const lang = LANGDEFS[format];
