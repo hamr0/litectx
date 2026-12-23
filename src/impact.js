@@ -13,11 +13,12 @@
 
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
-import { basename, join, relative, extname, isAbsolute, normalize } from "node:path";
+import { basename, dirname, join, relative, extname, isAbsolute, normalize } from "node:path";
 import { isJsTs, langForExt } from "./langdef.js";
-import { analyzeBody, callSitesOf, callSitesAndMentions, reExportsOf, importBindingsOf, moduleConstants } from "./chunker.js";
+import { analyzeBody, callSitesOf, callSitesAndMentions, moduleLinksOf, moduleConstants } from "./chunker.js";
 import { NOISE_KINDS, KIND_LABELS } from "./mentions.js";
 import { loadTsPaths, specResolvesTo } from "./tsalias.js";
+import { buildResolveCtx, resolveImports } from "./edges.js";
 
 /**
  * Thrown when `impact()` cannot run its caller sweep because `ripgrep` (`rg`) is not on PATH.
@@ -108,7 +109,8 @@ export function riskBucket(n) {
  * @property {string} path    repo-relative file with a confirmed call
  * @property {number} line    0-based line of the call site
  * @property {string|null} symbol  enclosing caller symbol, or null at module top level
- * @property {string} [alias] when set, the call reaches the symbol under this re-exported name (5b)
+ * @property {string} [alias] when set, the call reaches the symbol under this other name: a renamed
+ *   import, a default import or a re-export (5b)
  */
 
 /**
@@ -257,10 +259,12 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
     hedges.push(`caller list capped at ${CONFIRM_FILE_CAP} files (${codeFiles} code files mention it); mentions past the cap stay counted in the risk`);
   }
 
-  // ---- §7.2 slice 5b: callers that reach `symbol` under a re-exported alias (barrel + path
-  // alias). A name-only sweep can't see these — the crux false-isolation mode. Adds callers only
-  // (over-count safe); attributes each to the alias it travelled under. ----
-  const aliasCalls = await aliasCallers(root, include, extra, symbol, defs, inOwnDef, importers, unparsed);
+  // ---- §7.2 slice 5b: callers that reach `symbol` under another name (renamed or default import,
+  // renamed export, barrel). A name-only sweep can't see these — the crux false-isolation mode. Adds
+  // callers only (over-count safe); attributes each to the name it travelled under. ----
+  // every file that writes the name, its own def included: an aliased import can sit inside a wrapper's body
+  const mentioning = [...new Set(matches.map((m) => m.rel))];
+  const aliasCalls = await aliasCallers(store, root, include, extra, symbol, defs, mentioning, importers, unparsed);
   for (const c of aliasCalls) callers.push(c);
 
   await graphImporters(store, root, symbol, defs, byFile, importers);
@@ -282,7 +286,7 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   // rename so the (now non-zero) blast radius is explainable, not a mystery (§7.2 never-silent).
   if (aliasCalls.length) {
     const names = [...new Set(aliasCalls.map((c) => c.alias))].join(", ");
-    hedges.push(`reached under re-exported alias(es) ${names} via a barrel — ${aliasCalls.length} such caller(s) a name-only search would miss (§7.2)`);
+    hedges.push(`reached under other name(s) ${names} (renamed import or re-exported alias) — ${aliasCalls.length} such caller(s) a name-only search would miss (§7.2)`);
   }
 
   // ---- §7.2 safety net: never a silent "isolated" ----
@@ -473,84 +477,158 @@ function rgWordMatches(name, root, include, extra) {
 }
 
 /**
- * Callers that reach `symbol` under a re-exported alias (slice 5b). Three on-demand hops, all
- * tree-sitter + rg (no LSP, §7): (1) find barrels whose `export { … } from "…"` resolves to a def
- * file and re-exports `symbol` under a DIFFERENT name — by rename, or as the file's `default`;
- * (2) for each such alias, find consumer files that actually `import { alias } from "<barrel>"`
- * (path-alias aware, so an unrelated same-named symbol is NOT miscredited); (3) confirm the alias's
- * call sites there. Returns added callers (each tagged with the alias). Empty unless a genuine
- * rename exists — so it's a no-op for the common, name-reachable case. JS/TS defs only.
+ * Callers that reach `symbol` under another name. Everything on demand, tree-sitter + rg (no LSP, §7):
+ *  - `import { symbol as x }` / `from m import symbol as x` / `const { symbol: x } = require()`: `x` is
+ *    confirmed in that file, whatever `m` resolves to;
+ *  - a worklist of "file F exposes the def as N", seeded by each def file (its own name, `export { symbol
+ *    as y }`, `export default`, `module.exports`): consumers whose import of N resolves to F are confirmed
+ *    under their local name, and barrels / Python modules that pass it on are followed. Resolution is
+ *    required here, so an unrelated `default` or same-named export is never miscredited.
+ * Returns added callers, each tagged with the name; empty unless a rename exists.
+ * @param {import("./store.js").Store} store
  * @param {string} root
  * @param {string[]} include
  * @param {string[]} extra   indexed files `rg` must be given by name ({@link missedByRg})
  * @param {string} symbol
- * @param {{ path: string, format: string, body: string }[]} defs
- * @param {(relPath: string, line: number, member?: boolean) => boolean} inOwnDef
- * @param {Set<string>} importers  filled with the barrels and the files importing the alias from them
- * @param {Set<string>} unparsed    filled with files whose call confirmation failed to parse
+ * @param {{ path: string, format: string, node_type: string, body: string }[]} defs
+ * @param {string[]} mentioning   files that mention `symbol`, inside its own defs too
+ * @param {Set<string>} importers  filled with the files the symbol passes through or is imported into
+ * @param {Set<string>} unparsed   filled with files whose call confirmation failed to parse
  * @returns {Promise<Caller[]>}
  */
-async function aliasCallers(root, include, extra, symbol, defs, inOwnDef, importers, unparsed) {
-  const jsDefs = defs.filter((d) => isJsTs(d.format));
-  if (!jsDefs.length) return []; // `export … from` is a JS/TS construct; Python has no analogue here
+async function aliasCallers(store, root, include, extra, symbol, defs, mentioning, importers, unparsed) {
+  const code = defs.filter((d) => isJsTs(d.format) || d.format === "py");
+  if (!code.length) return [];
   const tsPaths = loadTsPaths(root);
+  const rctx = buildResolveCtx([...store.loadIndex().keys()]);
 
-  // (1) discover the alias names under which `symbol` is re-exported, and the barrel exposing each.
-  /** @type {{ name: string, barrel: string }[]} */
-  const aliases = [];
-  for (const d of jsDefs) {
-    const isDefault = /^\s*export\s+default\b/.test(d.body);
-    const stem = basename(d.path).replace(/\.[^.]+$/, ""); // "src/widget-impl.ts" → "widget-impl"
-    for (const cand of rgListFiles(stem, root, include, extra)) {
-      if (cand === d.path) continue;
-      const fmt = fmtOf(cand);
-      if (!fmt) continue;
-      let body;
+  /** @type {Map<string, { fmt: string, body: string, links?: Promise<import("./chunker.js").ModuleLinks> } | null>} */
+  const cache = new Map();
+  const load = (/** @type {string} */ rel) => {
+    let f = cache.get(rel);
+    if (f === undefined) {
+      const fmt = fmtOf(rel);
+      f = null;
       try {
-        body = readFileSync(join(root, cand), "utf8");
+        // not a symlink: its target is swept already, and reading both would count each call twice
+        if (fmt && !lstatSync(join(root, rel)).isSymbolicLink()) f = { fmt, body: readFileSync(join(root, rel), "utf8") };
       } catch {
-        continue;
+        // deleted or unreadable: nothing to follow
       }
-      for (const re of await reExportsOf(fmt, body)) {
-        if (!specResolvesTo(cand, re.source, d.path, tsPaths)) continue;
-        let alias = null;
-        if (re.local === symbol && re.exported !== symbol) alias = re.exported; // named rename
-        else if (isDefault && re.local === "default") alias = re.exported; // renamed default export
-        if (alias) aliases.push({ name: alias, barrel: cand });
+      cache.set(rel, f);
+    }
+    return f;
+  };
+  // parsed once per file, and only for a file whose text says it can matter
+  const linksOf = (/** @type {NonNullable<ReturnType<typeof load>>} */ f) => (f.links ??= moduleLinksOf(f.fmt, f.body));
+
+  const resolves = (/** @type {string} */ from, /** @type {string} */ fmt, /** @type {string} */ source, /** @type {string} */ target) => {
+    if (fmt !== "py") return specResolvesTo(from, source, target, tsPaths);
+    // `from . import x` names the package itself, which recall's resolver leaves alone
+    if (/^\.+$/.test(source)) return target === join(dirname(from), "../".repeat(source.length - 1), "__init__.py");
+    return resolveImports("py", from, [source], rctx).includes(target);
+  };
+
+  /** @type {Map<string, Map<string, boolean>>} file → local name to confirm → member calls only */
+  const confirm = new Map();
+  const want = (/** @type {string} */ rel, /** @type {string} */ name, member = false) => {
+    if (name === symbol || !name) return; // the name sweep already covers it
+    const names = confirm.get(rel) ?? new Map();
+    names.set(name, member && (names.get(name) ?? true));
+    confirm.set(rel, names);
+  };
+
+  /** @type {[string, string][]} [file, name it exposes the def under] */
+  const queue = [];
+  const seen = new Set();
+  const expose = (/** @type {string} */ file, /** @type {string} */ name) => {
+    // a Python module passing the name on unchanged adds nothing: `import symbol as x` is caught directly
+    if (name === symbol && file.endsWith(".py")) return;
+    const key = `${file}\0${name}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      queue.push([file, name]);
+    }
+  };
+  // methods and nested defs cannot be imported by name, so they seed nothing
+  for (const d of code.filter((d) => d.node_type !== "method_definition" && !/^[ \t]/.test(d.body))) {
+    expose(d.path, symbol);
+    const f = load(d.path);
+    for (const e of f ? (await linksOf(f)).exports : []) if (!e.source && e.local === symbol) expose(d.path, e.exported);
+  }
+  const renamed = new RegExp(`(?<![\\w$])${symbol.replace(/\$/g, "\\$")}(\\s+as\\s|\\s*:)`);
+  for (const rel of mentioning) {
+    const f = load(rel);
+    if (!f || !renamed.test(f.body)) continue;
+    for (const b of (await linksOf(f)).imports) {
+      if (b.imported !== symbol) continue;
+      want(rel, b.local);
+      if (f.fmt === "py") expose(rel, b.local); // a package `__init__` handing on the new name
+    }
+  }
+
+  /** @type {Map<string, string[]>} exposing file → files that import it by path */
+  const near = new Map();
+  /** @type {Map<string, string[]>} exposed name → files that write it (path aliases name no stem) */
+  const writing = new Map([[symbol, mentioning]]);
+  const consumers = (/** @type {string} */ file, /** @type {string} */ name) => {
+    if (name !== "default" && !writing.has(name)) writing.set(name, rgListFiles(name, root, include, extra));
+    let list = near.get(file);
+    if (!list) {
+      let stem = basename(file).replace(/\.[^.]+$/, ""); // "src/widget-impl.ts" → "widget-impl"
+      if (stem === "index" || stem === "__init__") stem = basename(dirname(file));
+      const named = stem === "." ? [] : rgListFiles(stem, root, include, extra);
+      // the import graph finds `from "."`, which names no stem
+      list = [...named, ...store.related(file, { dir: "in" }).items.map((i) => i.id)];
+      near.set(file, list);
+    }
+    return [...new Set([...list, ...(writing.get(name) ?? [])])].filter((p) => p !== file).sort();
+  };
+
+  for (let i = 0; i < queue.length; i++) {
+    const [file, name] = queue[i];
+    for (const rel of consumers(file, name)) {
+      const f = load(rel);
+      if (!f || (name !== "default" && !f.body.includes(name) && !/export\s*\*/.test(f.body))) continue;
+      const links = await linksOf(f);
+      for (const b of links.imports) {
+        if ((b.imported !== name && b.imported !== "*") || !resolves(rel, f.fmt, b.source, file)) continue;
+        if (b.imported === "*") {
+          // the module object: `ns.renamed()`, or `const run = require()` of a default export
+          if (name === "default") want(rel, b.local);
+          else if (name !== symbol) want(rel, name, true);
+          else continue;
+          importers.add(rel);
+          continue;
+        }
+        importers.add(rel);
+        want(rel, b.local);
+        if (f.fmt === "py") expose(rel, b.local);
+        else for (const e of links.exports) if (!e.source && e.local === b.local) expose(rel, e.exported);
+      }
+      for (const e of links.exports) {
+        if (!e.source || (e.local !== name && !(e.local === "*" && name !== "default"))) continue;
+        if (!resolves(rel, f.fmt, e.source, file)) continue;
+        importers.add(rel);
+        expose(rel, e.local === "*" ? name : e.exported);
       }
     }
   }
-  if (!aliases.length) return [];
 
-  // (2)+(3) for each alias, confirm call sites in files that import it FROM the barrel.
   /** @type {Caller[]} */
   const out = [];
-  const seen = new Set();
-  for (const { name, barrel } of aliases) {
-    const files = new Set(rgWordMatches(name, root, include, extra).map((m) => m.rel));
-    for (const rel of files) {
-      if (rel === barrel) continue;
-      const fmt = fmtOf(rel);
-      if (!fmt) continue;
-      let body;
-      try {
-        body = readFileSync(join(root, rel), "utf8");
-      } catch {
-        continue;
-      }
-      const importsAlias = (await importBindingsOf(fmt, body)).some(
-        (b) => b.imported === name && specResolvesTo(rel, b.source, barrel, tsPaths)
-      );
-      if (!importsAlias) continue; // a same-named symbol NOT imported from the barrel — not ours
-      importers.add(rel).add(barrel);
+  for (const [rel, names] of [...confirm].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const f = load(rel);
+    if (!f) continue;
+    for (const [name, memberOnly] of names) {
+      if (!f.body.includes(name)) continue;
       const status = { failed: false };
-      const sites = await callSitesOf(fmt, body, name, status);
+      const sites = await callSitesOf(f.fmt, f.body, name, status);
       if (status.failed) unparsed.add(rel);
       for (const site of sites) {
-        if (inOwnDef(rel, site.line, site.member)) continue;
-        const key = `${rel}:${site.line}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
+        // no own-def exclusion: a call under another name is not recursion (`def f(): return lib_f()`)
+        if (memberOnly && !site.member) continue;
+        importers.add(rel);
         out.push({ path: rel, line: site.line, symbol: site.enclosing, alias: name });
       }
     }
@@ -593,7 +671,7 @@ async function graphImporters(store, root, symbol, defs, mentioning, importers) 
       }
       const fmt = fmtOf(rel);
       if (!fmt || !isJsTs(fmt)) continue;
-      const bindings = await importBindingsOf(fmt, read(rel));
+      const bindings = (await moduleLinksOf(fmt, read(rel))).imports;
       const whole = bindings.filter((b) => b.imported === "*" || (isDefault && b.imported === "default"));
       if (whole.some((b) => specResolvesTo(rel, b.source, defPath, tsPaths))) importers.add(rel);
     }

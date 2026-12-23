@@ -7,7 +7,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LiteCtx } from "../src/index.js";
@@ -108,4 +108,81 @@ test("loadTsPaths returns null when there is no tsconfig (relative resolution st
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// Plain renames (no barrel): every construct that lets a call travel under another name.
+async function withFiles(files, fn, links = {}) {
+  const root = mkdtempSync(join(tmpdir(), "litectx-rename-"));
+  for (const [p, lines] of Object.entries(files)) {
+    mkdirSync(join(root, p, ".."), { recursive: true });
+    writeFileSync(join(root, p), lines.join("\n") + "\n");
+  }
+  for (const [p, target] of Object.entries(links)) symlinkSync(target, join(root, p));
+  const ctx = new LiteCtx({ root, include: [".js", ".py"], dbPath: ":memory:" });
+  await ctx.index();
+  try {
+    await fn(ctx);
+  } finally {
+    ctx.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const aliased = async (ctx, symbol) => {
+  const r = await ctx.impact(symbol);
+  assert.ok(r, symbol);
+  return r.callers.filter((c) => c.alias).map((c) => `${c.path}:${c.line + 1} ${c.alias}`).sort();
+};
+
+test("JS: renamed import, default import, CJS rename and export-side renames keep their callers", async () => {
+  await withFiles(
+    {
+      "lib.js": ["export function renamed() {}", "export default function defFn() {}", "export function viaCjs() {}"],
+      "out.js": ["function internalName() {}", "function other() {}", "export { internalName as publicName };", "export default other;"],
+      "cjs.js": ["function run() {}", "module.exports = run;"],
+      "barrel.js": ['export { publicName as viaBarrel } from "./out.js";'],
+      "use.js": ['import { renamed as r2 } from "./lib.js";', 'import myDefault from "./lib.js";', 'const { viaCjs: vc } = require("./lib.js");', "r2();", "myDefault();", "vc();"],
+      "use2.js": ['import { publicName } from "./out.js";', 'import whatever from "./out.js";', "publicName();", "whatever();"],
+      "ns.js": ['import * as ns from "./out.js";', "ns.publicName();"],
+      "use3.js": ['import { viaBarrel } from "./barrel.js";', 'const go = require("./cjs.js");', "viaBarrel();", "go();"],
+      // an unrelated default under the same local name is not a caller
+      "decoy.js": ["export default function nope() {}"],
+      "use4.js": ['import myDefault from "./decoy.js";', "myDefault();"],
+    },
+    async (ctx) => {
+      assert.deepEqual(await aliased(ctx, "renamed"), ["use.js:4 r2"]);
+      assert.deepEqual(await aliased(ctx, "defFn"), ["use.js:5 myDefault"]);
+      assert.deepEqual(await aliased(ctx, "viaCjs"), ["use.js:6 vc"]);
+      assert.deepEqual(await aliased(ctx, "internalName"), ["ns.js:2 publicName", "use2.js:3 publicName", "use3.js:3 viaBarrel"]);
+      assert.deepEqual(await aliased(ctx, "other"), ["use2.js:4 whatever"]);
+      assert.deepEqual(await aliased(ctx, "run"), ["use3.js:4 go"]);
+      const r = await ctx.impact("renamed");
+      assert.deepEqual(r?.importedBy, ["use.js"]);
+      assert.equal(r?.confirmed, 1);
+    }
+  );
+});
+
+test("Python: `import f as g` (also inside a same-named wrapper) and an `__init__` alias keep their callers", async () => {
+  await withFiles(
+    {
+      "pkg/impl.py": ["def aliased():", "    return 1", "", "def via_init():", "    return 2", "", "def wrapped():", "    return 3"],
+      "pkg/__init__.py": ["from .impl import via_init as public_name"],
+      "use.py": ["from pkg.impl import aliased as al", "from pkg import public_name", "import pkg", "al()", "public_name()", "pkg.public_name()"],
+      "wrap.py": ["def wrapped():", "    from pkg.impl import wrapped as inner", "    return inner()"],
+    },
+    async (ctx) => {
+      assert.deepEqual(await aliased(ctx, "aliased"), ["use.py:4 al"]);
+      assert.deepEqual(await aliased(ctx, "via_init"), ["use.py:5 public_name", "use.py:6 public_name"]);
+      assert.deepEqual(await aliased(ctx, "wrapped"), ["wrap.py:3 inner"]);
+    }
+  );
+});
+
+test("a symlinked copy of a caller does not count its aliased call twice", async () => {
+  await withFiles(
+    { "lib.js": ["export function renamed() {}"], "use.js": ['import { renamed as r2 } from "./lib.js";', "r2();"] },
+    async (ctx) => assert.deepEqual(await aliased(ctx, "renamed"), ["use.js:2 r2"]),
+    { "link.js": "use.js" }
+  );
 });

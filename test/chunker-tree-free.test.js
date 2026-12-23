@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import Parser from "web-tree-sitter";
-import { chunkFile, analyzeBody, callSitesOf, reExportsOf, importBindingsOf, signatureOf } from "../src/chunker.js";
+import { chunkFile, analyzeBody, callSitesOf, moduleLinksOf, signatureOf } from "../src/chunker.js";
 
 // `Parser#parse` is non-configurable, but the Tree prototype is patchable: record every tree whose
 // `rootNode` is read (all chunker code reads it) and which of them get `delete()`d.
@@ -46,13 +46,13 @@ async function withTreeSpy(fn) {
 
 const JS = 'import { a } from "./a.js";\nexport function f(x) {\n  return a(x);\n}\nclass K {\n  m() { return new K(); }\n}\n';
 
-test("chunkFile / analyzeBody / callSitesOf / reExportsOf / importBindingsOf / signatureOf free every tree they parse", async () => {
+test("chunkFile / analyzeBody / callSitesOf / moduleLinksOf / signatureOf free every tree they parse", async () => {
   const { parsed, leaked } = await withTreeSpy(async () => {
     await chunkFile("a.js", JS);
     await analyzeBody("js", JS);
     await callSitesOf("js", JS, "a");
-    await reExportsOf("js", 'export { a as b } from "./a.js";\n');
-    await importBindingsOf("js", JS);
+    await moduleLinksOf("js", 'export { a as b } from "./a.js";\n');
+    await moduleLinksOf("js", JS);
     await signatureOf("js", "export function f(x) {\n  return x;\n}\n");
     await signatureOf("js", "  m() {\n    return 1;\n  }\n"); // method chunk → wrapped re-parse (2 trees)
     await signatureOf("js", "const z = 1;\n"); // no def found → still frees

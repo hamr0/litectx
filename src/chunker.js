@@ -650,104 +650,144 @@ export async function callSitesAndMentions(format, body, name, mentions) {
   }
 }
 
-// ---- impact slice 5b: barrel re-export / import bindings (the renamed-alias under-count, §7.2) ----
-// A name-only caller sweep cannot see a symbol reached under a DIFFERENT name. These two
-// extractors recover the rename: `reExportsOf` reads a barrel's `export { local as exported }
-// from "source"`, and `importBindingsOf` reads a consumer's `import { name } from "source"`. The
-// impact resolver chains them (def → barrel alias → scoped consumer call site). JS/TS only —
-// `export … from` has no Python equivalent in v1. Both parse-fail-soft to [] (impact is hedged,
-// never a hard dependency).
+// ---- impact slice 5b: module links (the renamed-alias under-count, §7.2) ----
+// A name-only caller sweep cannot see a symbol reached under a DIFFERENT name. moduleLinksOf reads what
+// a file takes in (`imports`) and what it hands on (`exports`); the impact resolver chains them
+// (def → rename / barrel → consumer call site). Parse-fail-soft to empty (impact is hedged, never a
+// hard dependency).
 
 /**
- * Named re-export bindings of a file: one entry per specifier in `export { local as exported }
- * from "source"` (exported === local when un-renamed). Star re-exports (`export * from`) are
- * intentionally omitted: they re-export under the ORIGINAL name (no rename) and never cover a
- * default export, so they can't hide a symbol from a name sweep.
- * @param {string} format  "js" | "ts" | "tsx" (others → [])
- * @param {string} body
- * @returns {Promise<{ local: string, exported: string, source: string }[]>}
+ * @typedef {Object} ModuleLinks
+ * @property {{ imported: string, local: string, source: string }[]} imports  one per name brought in:
+ *   `imported` is the EXTERNAL name (`"default"` for `import D from`), `local` what the file calls it.
+ *   A whole-module take (`import * as ns`, `const m = require()`, Python `import a.b`) is `imported: "*"`.
+ * @property {{ local: string, exported: string, source: string|null }[]} exports  `export {local as
+ *   exported} [from source]`, `export default x`, `module.exports…`; `export * from` is `"*"`.
+ *   Python has none: every module-level import is itself visible to importers.
  */
-export async function reExportsOf(format, body) {
-  const lang = LANGDEFS[format];
-  if (!lang || !isJsTs(format)) return [];
-  let tree;
-  try {
-    tree = (await parserFor(lang)).parse(body);
-  } catch {
-    return [];
+
+/** @param {any} n  the call a CJS / dynamic import binding comes from → its specifier, or null */
+function requireSource(n) {
+  const v = n?.type === "await_expression" ? n.namedChild(0) : n;
+  if (v?.type !== "call_expression" || !["require", "import"].includes(v.childForFieldName("function")?.text)) return null;
+  const arg = v.childForFieldName("arguments")?.namedChild(0);
+  return arg?.type === "string" ? stringText(arg) : null;
+}
+
+function pyLinks(n, imports) {
+  const from = n.type === "import_from_statement" ? n.childForFieldName("module_name") : null;
+  for (const c of n.namedChildren) {
+    if (from && c.startIndex === from.startIndex) continue;
+    const name = c.type === "aliased_import" ? c.childForFieldName("name")?.text : c.type === "dotted_name" ? c.text : null;
+    if (!name) continue;
+    const local = c.type === "aliased_import" ? c.childForFieldName("alias")?.text ?? name : name;
+    if (!from) {
+      imports.push({ imported: "*", local, source: name });
+      continue;
+    }
+    const base = from.text;
+    imports.push({ imported: name, local, source: base });
+    // `from pkg import sub` may be taking a whole submodule
+    imports.push({ imported: "*", local, source: base.endsWith(".") ? base + name : `${base}.${name}` });
   }
-  try {
-    /** @type {{ local: string, exported: string, source: string }[]} */
-    const out = [];
-    (function walk(n) {
-      if (n.type === "export_statement") {
-        const source = esImportSource(n); // the `from "…"` string — present iff this re-exports
-        if (source) {
-          for (let i = 0; i < n.namedChildCount; i++) {
-            const clause = n.namedChild(i);
-            if (clause.type !== "export_clause") continue;
-            for (let j = 0; j < clause.namedChildCount; j++) {
-              const spec = clause.namedChild(j);
-              if (spec.type !== "export_specifier") continue;
-              const name = spec.childForFieldName("name");
-              if (!name) continue;
-              const alias = spec.childForFieldName("alias");
-              out.push({ local: name.text, exported: alias ? alias.text : name.text, source });
-            }
-          }
-        }
-      }
-      for (let i = 0; i < n.namedChildCount; i++) walk(n.namedChild(i));
-    })(tree.rootNode);
-    return out;
-  } finally {
-    tree.delete(); // WASM-heap tree: free it (not GC'd)
+}
+
+function jsImportLinks(n, imports) {
+  const source = esImportSource(n);
+  if (!source) return;
+  (function scan(m) {
+    if (m.type === "import_specifier") {
+      const name = m.childForFieldName("name")?.text;
+      if (name) imports.push({ imported: name, local: m.childForFieldName("alias")?.text ?? name, source });
+    } else if (m.type === "identifier" && m.parent?.type === "import_clause") {
+      imports.push({ imported: "default", local: m.text, source });
+    } else if (m.type === "namespace_import") {
+      imports.push({ imported: "*", local: m.namedChild(0)?.text ?? "", source });
+    }
+    for (const c of m.namedChildren) scan(c);
+  })(n);
+}
+
+function jsExportLinks(n, exports) {
+  const source = esImportSource(n);
+  const clause = n.namedChildren.find((c) => c.type === "export_clause");
+  if (clause) {
+    for (const spec of clause.namedChildren) {
+      const name = spec.childForFieldName("name")?.text;
+      if (spec.type === "export_specifier" && name) exports.push({ local: name, exported: spec.childForFieldName("alias")?.text ?? name, source });
+    }
+    return;
+  }
+  const kids = Array.from({ length: n.childCount }, (_, i) => n.child(i).type);
+  if (source) {
+    if (kids.includes("*")) exports.push({ local: "*", exported: "*", source });
+    return;
+  }
+  if (!kids.includes("default") && !kids.includes("=")) return;
+  const decl = n.childForFieldName("declaration");
+  const v = n.childForFieldName("value") ?? n.namedChildren.find((c) => c.type === "identifier");
+  const local = decl?.childForFieldName("name")?.text ?? (v?.type === "identifier" ? v.text : null);
+  if (local) exports.push({ local, exported: "default", source: null });
+}
+
+// `module.exports = f` / `= { pub: f, g }`, `exports.pub = f`
+function cjsExportLinks(n, exports) {
+  const left = n.childForFieldName("left");
+  const right = n.childForFieldName("right");
+  if (left?.type !== "member_expression" || !right) return;
+  const whole = left.text === "module.exports";
+  if (!whole && !["exports", "module.exports"].includes(left.childForFieldName("object")?.text)) return;
+  if (right.type === "identifier") {
+    exports.push({ local: right.text, exported: whole ? "default" : left.childForFieldName("property").text, source: null });
+  } else if (whole && right.type === "object") {
+    for (const c of right.namedChildren) {
+      if (c.type === "shorthand_property_identifier") exports.push({ local: c.text, exported: c.text, source: null });
+      else if (c.type === "pair" && c.childForFieldName("value")?.type === "identifier") exports.push({ local: c.childForFieldName("value").text, exported: c.childForFieldName("key").text, source: null });
+    }
   }
 }
 
 /**
- * Import bindings of a file: `{ imported, source }` per name brought in by `import { imported }`
- * / `import { x as local }` (imported = the EXTERNAL name, matched against a barrel's exported
- * alias) and `import D from "s"` (imported = "default"). A whole-module take — `import * as ns` or
- * `const m = require("s")` — reports imported = "*".
- * @param {string} format  "js" | "ts" | "tsx" (others → [])
+ * The import / export links of a file (see {@link ModuleLinks}).
+ * @param {string} format  "py" | "js" | "ts" | "tsx"
  * @param {string} body
- * @returns {Promise<{ imported: string, source: string }[]>}
+ * @returns {Promise<ModuleLinks>}
  */
-export async function importBindingsOf(format, body) {
+export async function moduleLinksOf(format, body) {
   const lang = LANGDEFS[format];
-  if (!lang || !isJsTs(format)) return [];
+  /** @type {ModuleLinks} */
+  const out = { imports: [], exports: [] };
+  if (!lang) return out;
   let tree;
   try {
     tree = (await parserFor(lang)).parse(body);
   } catch {
-    return [];
+    return out;
   }
   try {
-    /** @type {{ imported: string, source: string }[]} */
-    const out = [];
     (function walk(n) {
-      if (n.type === "import_statement") {
-        const source = esImportSource(n);
-        if (source) {
-          (function scan(m) {
-            if (m.type === "import_specifier") {
-              const name = m.childForFieldName("name"); // external name, before any `as local`
-              if (name) out.push({ imported: name.text, source });
-            } else if (m.type === "identifier" && m.parent && m.parent.type === "import_clause") {
-              out.push({ imported: "default", source }); // `import D from "s"`
-            } else if (m.type === "namespace_import") {
-              out.push({ imported: "*", source }); // `import * as ns from "s"`
+      if (format === "py") {
+        if (n.type === "import_statement" || n.type === "import_from_statement") pyLinks(n, out.imports);
+      } else if (n.type === "import_statement") {
+        jsImportLinks(n, out.imports);
+      } else if (n.type === "export_statement") {
+        jsExportLinks(n, out.exports);
+      } else if (n.type === "assignment_expression") {
+        cjsExportLinks(n, out.exports);
+      } else if (n.type === "variable_declarator") {
+        const source = requireSource(n.childForFieldName("value"));
+        const name = n.childForFieldName("name");
+        if (source && name?.type === "identifier") out.imports.push({ imported: "*", local: name.text, source });
+        else if (source && name?.type === "object_pattern") {
+          for (const c of name.namedChildren) {
+            if (c.type === "shorthand_property_identifier_pattern") out.imports.push({ imported: c.text, local: c.text, source });
+            else if (c.type === "pair_pattern" && c.childForFieldName("value")?.type === "identifier") {
+              out.imports.push({ imported: c.childForFieldName("key").text, local: c.childForFieldName("value").text, source });
             }
-            for (let i = 0; i < m.namedChildCount; i++) scan(m.namedChild(i));
-          })(n);
+          }
         }
-      } else if (n.type === "variable_declarator" && n.childForFieldName("name")?.type === "identifier") {
-        const v = n.childForFieldName("value"); // `const m = require("s")`: the whole module object
-        const arg = v?.childForFieldName("function")?.text === "require" ? v.childForFieldName("arguments")?.namedChild(0) : null;
-        if (arg?.type === "string") out.push({ imported: "*", source: stringText(arg) });
       }
-      for (let i = 0; i < n.namedChildCount; i++) walk(n.namedChild(i));
+      for (const c of n.namedChildren) walk(c);
     })(tree.rootNode);
     return out;
   } finally {
