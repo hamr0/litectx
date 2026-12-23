@@ -1812,7 +1812,7 @@ export class LiteCtx {
    * @category index
    * @when Tell "nothing matched" from "this folder was never indexed" before trusting an empty recall — the MCP server adds a note when it is false.
    * @signature liteCtx.indexed: boolean
-   * @fails Never throws.
+   * @fails Throws after `close()` (the database connection is not open).
    * @example
    * const ctx = new LiteCtx({ root })
    * if (!ctx.indexed) await ctx.index()
