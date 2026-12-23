@@ -219,3 +219,15 @@ test("closing the sources panel drops its message: it does not turn up as a sear
   p.byId.get("q").onkeydown({ key: "Enter", target: { value: "" } }); await p.flush(); // repaints the results pane
   assert.doesNotMatch(p.byId.get("results").innerHTML, /already added/);
 });
+
+test("the idle tick keeps the filter chips (a focused one survives); a real change rebuilds them", async () => {
+  const p = await boot("ok");
+  const line = p.byId.get("filters");
+  const docs = () => line.children.find((c) => c.textContent === "docs");
+  const before = docs();
+  await p.fire(); await p.fire();
+  assert.equal(docs(), before, "same element: not replaced");
+  before.onclick(); await p.flush(); await p.fire();
+  assert.notEqual(docs(), before);
+  assert.equal(docs().getAttribute("aria-pressed"), "true");
+});

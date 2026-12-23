@@ -14,6 +14,7 @@ All notable changes to this project are documented here, following
 ### Fixed
 
 - `litectx ui`: "already added as …" no longer reappears as a search error after the sources panel is closed.
+- `litectx ui`: the idle status check no longer rebuilds an unchanged filter line, so a chip keeps keyboard focus.
 - `impact()`: JS/TS generator functions (`function*`, `async function*`, generator expressions) read "not defined"; they are definitions and chunks now. **The upgrade triggers one full re-index.**
 - `impact()`: a call inside a callback lost the name of the enclosing function in `called-by`.
 - `impact()`: a name in a JSDoc `{type}` expression was discounted as a comment; it is a type reference and counts, **so some symbols read higher**.
