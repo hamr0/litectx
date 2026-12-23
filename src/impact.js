@@ -12,10 +12,11 @@
 // could not classify stays in (over-count safe).
 
 import { execFileSync } from "node:child_process";
-import { lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, extname, isAbsolute, normalize } from "node:path";
 import { isJsTs, langForExt } from "./langdef.js";
-import { analyzeBody, callSitesOf, callSitesAndMentions, moduleLinksOf, moduleConstants } from "./chunker.js";
+import { diffFiles } from "./indexer.js";
+import { analyzeBody, chunkFile, callSitesOf, callSitesAndMentions, moduleLinksOf, moduleConstants } from "./chunker.js";
 import { NOISE_KINDS, KIND_LABELS } from "./mentions.js";
 import { loadTsPaths, specResolvesTo } from "./tsalias.js";
 import { buildResolveCtx, resolveImports } from "./edges.js";
@@ -144,7 +145,7 @@ export function riskBucket(n) {
  *   0-caller result would be a §7.2 false isolation (the one dangerous error), so we refuse.
  */
 export async function computeImpact(store, root, include, symbol, opts = {}) {
-  const allDefs = store.symbolDefs(symbol);
+  const { defs: allDefs, stale } = await currentDefs(store, root, include, symbol);
   // tolerate an absolute or ./-prefixed path; defs are stored repo-relative
   const file = opts.file ? normalize(isAbsolute(opts.file) ? relative(root, opts.file) : opts.file) : null;
   let defs = file ? allDefs.filter((d) => d.path === file) : allDefs;
@@ -196,6 +197,7 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   /** @type {Caller[]} */
   const callers = [];
   const hedges = [];
+  if (stale.length) hedges.push(`index is stale for ${stale.join(", ")} — definitions read from disk; run index`);
   const others = allDefs.filter((d) => !defs.includes(d));
   if (others.length) {
     const paths = [...new Set(others.map((d) => d.path))].join(", ");
@@ -327,6 +329,53 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
     callees: [...callees].sort(),
     hedges,
   };
+}
+
+/**
+ * The definitions of `symbol` as the files read NOW. Stored line ranges go stale with the first edit, and
+ * callers come from disk: a shifted def range would swallow real callers as "own def". So a changed file
+ * is re-chunked in memory and its stored rows replaced. Read-only: nothing is written or indexed.
+ * @param {import("./store.js").Store} store
+ * @param {string} root
+ * @param {string[]} include
+ * @param {string} symbol
+ * @returns {Promise<{ defs: ReturnType<import("./store.js").Store["symbolDefs"]>, stale: string[] }>}
+ *   `stale`: the files whose definitions were replaced or dropped
+ */
+async function currentDefs(store, root, include, symbol) {
+  let defs = store.symbolDefs(symbol);
+  const indexed = store.loadIndex();
+  const paths = [...indexed.keys()].filter((p) => fmtOf(p));
+  const changed = new Map(diffFiles(root, paths, indexed).upserts.map((u) => [u.path, u.body]));
+  for (const d of defs) if (fmtOf(d.path) && !existsSync(join(root, d.path))) changed.set(d.path, "");
+  /** @type {Set<string>} */
+  const stale = new Set();
+  const read = async (/** @type {string} */ path, /** @type {string} */ body) => {
+    if (!body.includes(symbol)) return; // it cannot define the name: spare the parse
+    for (const c of await chunkFile(path, body)) {
+      if (c.symbol !== symbol) continue;
+      defs.push({ path, format: /** @type {string} */ (fmtOf(path)), node_type: c.nodeType, start_line: c.startLine, end_line: c.endLine, body: c.text });
+      stale.add(path);
+    }
+  };
+  for (const [path, body] of changed) {
+    if (defs.some((d) => d.path === path)) stale.add(path);
+    defs = defs.filter((d) => d.path !== path);
+    await read(path, body);
+  }
+  // unknown name: it may live in a file written since the last index
+  if (!defs.length && indexed.size) {
+    for (const path of rgListFiles(symbol, root, include, []).sort()) {
+      if (indexed.has(path) || !fmtOf(path)) continue;
+      try {
+        await read(path, readFileSync(join(root, path), "utf8"));
+      } catch {
+        // gone again
+      }
+    }
+  }
+  defs.sort((a, b) => (a.path === b.path ? a.start_line - b.start_line : a.path < b.path ? -1 : 1));
+  return { defs, stale: [...stale].sort() };
 }
 
 /**
