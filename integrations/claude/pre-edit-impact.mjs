@@ -117,9 +117,12 @@ if (!symbols.size) bail();
 
 const ctx = new LiteCtx({ root: repoRoot(cwd) });
 const found = [];
+let unchecked = []; // symbols past the sweep cap: said, never silently dropped
 try {
   if (ctx.size() > 0) {
-    for (const sym of [...symbols].slice(0, tool === "Write" ? MAX_CANDIDATES : MAX_SYMBOLS * 3)) {
+    const cap = tool === "Write" ? MAX_CANDIDATES : MAX_SYMBOLS * 3;
+    unchecked = [...symbols].slice(cap);
+    for (const sym of [...symbols].slice(0, cap)) {
       const r = await ctx.impact(sym, { file: relative(ctx.root, file) });
       if (r && (tool !== "Write" || r.refCount > 0 || r.mentions > 0)) found.push(r);
     }
@@ -128,7 +131,7 @@ try {
   // ripgrep missing, parse error, etc. — surface nothing rather than break the edit
 }
 ctx.close();
-if (!found.length) bail();
+if (!found.length && !unchecked.length) bail();
 found.sort((a, b) => b.refCount - a.refCount);
 
 const describe = (r) => {
@@ -146,12 +149,18 @@ const describe = (r) => {
   return msg;
 };
 
+const sections = found.slice(0, MAX_SYMBOLS).map(describe);
+if (unchecked.length) {
+  const names = unchecked.slice(0, 8).join(", ") + (unchecked.length > 8 ? `, +${unchecked.length - 8} more` : "");
+  sections.push(`⚠ litectx impact — ${unchecked.length} more symbol(s) not checked: ${names}. Run impact on them before relying on this.`);
+}
+
 process.stdout.write(
   JSON.stringify({
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "allow",
-      additionalContext: found.slice(0, MAX_SYMBOLS).map(describe).join("\n\n"),
+      additionalContext: sections.join("\n\n"),
     },
   })
 );

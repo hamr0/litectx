@@ -157,3 +157,18 @@ test("Edit / Write in a local arrow helper also reports the enclosing function, 
     assert.match(msg, /'outer' risk:MEDIUM[^]*'helper'/);
   });
 });
+
+test("symbols past the sweep cap are named as not checked, never silently dropped (Write and MultiEdit)", async () => {
+  const names = Array.from({ length: 10 }, (_, i) => `fn${i}`);
+  const lib = names.flatMap((n, i) => [`export function ${n}() {`, `  return ${i};`, "}"]);
+  // only the last one has callers: it is past both caps
+  await withFiles({ "lib.js": lib, "use.js": ['import { fn9 } from "./lib.js";', "fn9();", "fn9();"] }, async (root) => {
+    const file_path = join(root, "lib.js");
+    const content = lib.join("\n").replace(/return (\d);/g, "return $1 + 1;") + "\n";
+    const write = run(root, { tool_name: "Write", tool_input: { file_path, content } });
+    assert.match(write.additionalContext, /2 more symbol\(s\) not checked: fn8, fn9\./);
+    const edits = names.map((_, i) => ({ old_string: `return ${i};`, new_string: "return 0;" }));
+    const multi = run(root, { tool_name: "MultiEdit", tool_input: { file_path, edits } });
+    assert.match(multi.additionalContext, /1 more symbol\(s\) not checked: fn9\./);
+  });
+});
