@@ -166,9 +166,10 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   // A function bound to a name (`const save = () => api.save()`) is often a wrapper: a `.save` inside it is
   // someone else's `save`, so member accesses inside a bound def stay counted.
   const defRanges = allDefs.map((d) => ({ path: d.path, start: d.start_line, end: d.end_line, bound: ["arrow_function", "function_expression", "generator_function"].includes(d.node_type) }));
-  // `super.name()` / `super().name()` inside a same-named def calls the PARENT's: delegation, not recursion.
-  const inOwnDef = (relPath, line, member = false, viaSuper = false) =>
-    !viaSuper &&
+  // `this.inner.name()` / `super().name()` inside a same-named def calls someone ELSE's: delegation, not
+  // recursion. Only `name()`, `this.name()` and `self.name()` are self-recursion (tree walks over-count: safe).
+  const inOwnDef = (relPath, line, member = false, viaOther = false) =>
+    !viaOther &&
     defRanges.some((r) => r.path === relPath && line >= r.start && line <= r.end && !(member && r.bound));
 
   // ---- callees + complexity: tree-sitter walk of each def body (§7.1, no rg) ----
@@ -190,7 +191,7 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   const byFile = new Map();
   for (const m of matches) {
     // the definition itself is not a usage
-    const cols = m.cols.filter((_, i) => !inOwnDef(m.rel, m.line, m.members[i], m.supers[i]));
+    const cols = m.cols.filter((_, i) => !inOwnDef(m.rel, m.line, m.members[i], m.others[i]));
     if (!cols.length) continue;
     mentions += cols.length;
     const positions = cols.map((col) => ({ row: m.line, col }));
@@ -259,7 +260,7 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
     closingTags += r.closingTags ?? 0;
     if (r.kinds?.import) importers.add(rel);
     for (const site of r.sites) {
-      if (inOwnDef(rel, site.line, site.member, site.viaSuper)) continue; // self-recursion isn't an external consumer
+      if (inOwnDef(rel, site.line, site.member, site.viaOther)) continue; // self-recursion isn't an external consumer
       callers.push({ path: rel, line: site.line, symbol: site.enclosing });
     }
   }
@@ -514,12 +515,12 @@ function rgSweep(flags, pattern, root, include, extra, maxBuffer) {
  * @param {string} root
  * @param {string[]} include
  * @param {string[]} extra
- * @returns {{ rel: string, abs: string, line: number, cols: number[], members: boolean[], supers: boolean[] }[]}  `members[i]`: hit i follows a
- *   `.`; `supers[i]`: it follows `super.` / `super(…).`
+ * @returns {{ rel: string, abs: string, line: number, cols: number[], members: boolean[], others: boolean[] }[]}  `members[i]`: hit i follows a
+ *   `.`; `others[i]`: that `.` follows something other than `this` / `self`
  */
 function rgWordMatches(name, root, include, extra) {
   const out = rgSweep(["--json", "-F", "-w"], name, root, include, extra, 128 * 1024 * 1024);
-  /** @type {{ rel: string, abs: string, line: number, cols: number[], members: boolean[], supers: boolean[] }[]} */
+  /** @type {{ rel: string, abs: string, line: number, cols: number[], members: boolean[], others: boolean[] }[]} */
   const res = [];
   for (const line of out.split("\n")) {
     if (!line) continue;
@@ -540,7 +541,11 @@ function rgWordMatches(name, root, include, extra) {
       line: ev.data.line_number - 1,
       cols: cols.length ? cols : [0],
       members: cols.map((c) => lineText[c - 1] === "."),
-      supers: cols.map((c) => /\bsuper(\([^()]*\))?\??\.$/.test(lineText.slice(Math.max(0, c - 80), c))),
+      others: cols.map((c) => {
+        const before = lineText.slice(Math.max(0, c - 80), c);
+        // `a.self.` is not `self`; `...this.` (spread) is `this`
+        return /\??\.$/.test(before) && !/(?<![\w$]|(?<!\.\.)\.)(this|self)\??\.$/.test(before);
+      }),
     });
   }
   return res;
