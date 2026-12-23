@@ -27,6 +27,9 @@ const CTOR = new Set(["__init__", "constructor"]); // callers name the class, ne
 const contains = (outer, c) => outer.startLine <= c.startLine && outer.endLine >= c.endLine;
 const size = (c) => c.endLine - c.startLine;
 const innermost = (chunks) => chunks.sort((x, y) => size(x) - size(y))[0];
+// a function bound to a name (`const pick = () => …`) is often a local helper: an edit in it is also an edit
+// of what encloses it, which may carry the larger blast radius
+const BOUND = new Set(["arrow_function", "function_expression"]);
 
 /** the file's named chunks, a constructor renamed to its class */
 const symbolsOf = async (path, text) => {
@@ -38,7 +41,13 @@ const symbolsOf = async (path, text) => {
   });
 };
 
-const symbolAt = (chunks, line0) => innermost(chunks.filter((c) => c.startLine <= line0 && c.endLine >= line0))?.symbol ?? null;
+/** the innermost symbol on the line, plus — while that one is a bound function — the next one out */
+const symbolsAt = (chunks, line0) => {
+  const around = chunks.filter((c) => c.startLine <= line0 && c.endLine >= line0).sort((x, y) => size(x) - size(y));
+  let end = 1;
+  while (end < around.length && BOUND.has(around[end - 1].nodeType)) end++;
+  return around.slice(0, end).map((c) => c.symbol);
+};
 
 const bail = () => process.exit(0); // every failure path = allow the edit, add nothing
 
@@ -63,7 +72,8 @@ const regionsOf = async (path, text) => {
   const chunks = await symbolsOf(path, text);
   const out = new Map();
   for (const c of chunks) {
-    const inner = chunks.filter((o) => o !== c && contains(c, o) && size(o) < size(c));
+    // a bound helper's lines stay in its owner's region too, so changing one reports both
+    const inner = chunks.filter((o) => o !== c && !BOUND.has(o.nodeType) && contains(c, o) && size(o) < size(c));
     const own = lines.slice(c.startLine, c.endLine + 1).filter((l, i) => l.trim() && !inner.some((o) => o.startLine <= c.startLine + i && o.endLine >= c.startLine + i));
     out.set(c.symbol, (out.get(c.symbol) ?? "") + own.join("\n") + "\n");
   }
@@ -100,8 +110,7 @@ if (tool === "Write") {
   for (const oldStr of olds) {
     const at = oldStr ? content.indexOf(oldStr) : 0;
     if (oldStr && at < 0) continue; // can't locate the edit → don't guess
-    const sym = symbolAt(chunks, oldStr ? content.slice(0, at).split("\n").length - 1 : 0);
-    if (sym) symbols.add(sym);
+    for (const sym of symbolsAt(chunks, oldStr ? content.slice(0, at).split("\n").length - 1 : 0)) symbols.add(sym);
   }
 }
 if (!symbols.size) bail();

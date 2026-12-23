@@ -146,3 +146,14 @@ test("Write: editing one method does not also report its untouched class", async
     assert.doesNotMatch(msg, /'Box'|'shut'/);
   });
 });
+
+test("Edit / Write in a local arrow helper also reports the enclosing function, highest risk first", async () => {
+  const lib = ["export function outer(x) {", "  const helper = (n) => {", "    return n + 1;", "  };", "  return helper(x);", "}"];
+  const use = ['import { outer } from "./lib.js";', "outer(1);", "outer(2);", "outer(3);", "outer(4);"];
+  await withFiles({ "lib.js": lib, "use.js": use }, async (root) => {
+    assert.deepEqual(reported(root, "lib.js", "return n + 1;"), ["outer", "helper"]);
+    const content = lib.join("\n").replace("return n + 1;", "return n + 2;") + "\n";
+    const msg = run(root, { tool_name: "Write", tool_input: { file_path: join(root, "lib.js"), content } }).additionalContext;
+    assert.match(msg, /'outer' risk:MEDIUM[^]*'helper'/);
+  });
+});

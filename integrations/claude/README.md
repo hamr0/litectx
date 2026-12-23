@@ -5,7 +5,7 @@ opt-in — nothing in the library depends on any of this.
 
 - `pre-edit-impact.mjs` — **Claude-only** `PreToolUse` hook (`Edit`, `MultiEdit`, `Write`). Before an edit, it finds the
   enclosing symbol, using litectx's own chunker on the file as it is now (an edit in a constructor
-  reports the class) (for `Write` over an existing file: the symbols the new content changes or
+  reports the class; an edit in a local arrow helper reports the helper and what encloses it) (for `Write` over an existing file: the symbols the new content changes or
   removes, up to 3) and surfaces litectx `impact()` (callers, reference count, low/med/high risk
   bucket) as `additionalContext`. LSP-free; never blocks the edit. Emits Claude Code's
   `hookSpecificOutput` shape, so it is specific to Claude Code.
