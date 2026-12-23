@@ -68,7 +68,7 @@ function collectDefs(node, defTypes, out) {
 // A function VALUE has no name of its own: it takes the one it is bound to — `const f = () => {}`, a class
 // field `handle = () => {}`, or a CommonJS export `exports.f = function () {}`. Other assignments
 // (`obj.f = () => {}`, `console.log = …`) patch someone else's name and define nothing.
-const FN_VALUE = new Set(["arrow_function", "function_expression"]);
+const FN_VALUE = new Set(["arrow_function", "function_expression", "generator_function"]);
 // the binding parent → the field holding the value, and the fields that can hold the name (js / ts grammar)
 const BINDERS = {
   variable_declarator: ["value", ["name"]],

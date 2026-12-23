@@ -55,6 +55,21 @@ export function run() {
 }
 export const wrap = () => fnExpr();
 `,
+  "gen.js": `export function* plainGen() { yield 1; }
+export async function* asyncGen() { yield 2; }
+export const boundGen = function* () {};
+`,
+  "gen.ts": `export async function* tsGen(): AsyncGenerator<number> { yield 1; }
+`,
+  "use-gen.js": `import { plainGen, asyncGen, boundGen } from "./gen.js";
+import { tsGen } from "./gen.ts";
+export function drain() {
+  plainGen();
+  asyncGen();
+  boundGen();
+  tsGen();
+}
+`,
   "use.ts": `import { Color, Repo, CONFIG, Card, Panel } from "./types";
 export class Impl extends Repo { find() {} }
 export function pick() { return [Color.Red, CONFIG.a, Card(), new Panel().onOpen()]; }
@@ -95,6 +110,10 @@ for (const [symbol, file, line] of [
   ["cjsArrow", "lib.js", 11],
   ["Card", "types.ts", 3],
   ["onOpen", "types.ts", 4],
+  ["plainGen", "gen.js", 0],
+  ["asyncGen", "gen.js", 1],
+  ["boundGen", "gen.js", 2],
+  ["tsGen", "gen.ts", 0],
 ]) {
   test(`function value: ${symbol} is a def with its caller`, async () => {
     const r = await assess(symbol);

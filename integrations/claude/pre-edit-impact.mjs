@@ -29,7 +29,7 @@ const size = (c) => c.endLine - c.startLine;
 const innermost = (chunks) => chunks.sort((x, y) => size(x) - size(y))[0];
 // a function bound to a name (`const pick = () => …`) is often a local helper: an edit in it is also an edit
 // of what encloses it, which may carry the larger blast radius
-const BOUND = new Set(["arrow_function", "function_expression"]);
+const BOUND = new Set(["arrow_function", "function_expression", "generator_function"]);
 
 /** the file's named chunks, a constructor renamed to its class */
 const symbolsOf = async (path, text) => {

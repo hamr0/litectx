@@ -160,7 +160,7 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   // every same-name def is a definition, not a usage — also the ones the `file` pick left out
   // A function bound to a name (`const save = () => api.save()`) is often a wrapper: a `.save` inside it is
   // someone else's `save`, so member accesses inside a bound def stay counted.
-  const defRanges = allDefs.map((d) => ({ path: d.path, start: d.start_line, end: d.end_line, bound: d.node_type === "arrow_function" || d.node_type === "function_expression" }));
+  const defRanges = allDefs.map((d) => ({ path: d.path, start: d.start_line, end: d.end_line, bound: ["arrow_function", "function_expression", "generator_function"].includes(d.node_type) }));
   const inOwnDef = (relPath, line, member = false) =>
     defRanges.some((r) => r.path === relPath && line >= r.start && line <= r.end && !(member && r.bound));
 

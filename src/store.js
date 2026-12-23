@@ -2413,7 +2413,7 @@ export class Store {
     // here: the pointer goes to its declared container, and it keeps its own name only when it has none.
     /** @type {(r: {symbol: string|null, node_type: string, body: string}) => boolean} */
     const declared = (r) =>
-      r.symbol != null && r.node_type !== "arrow_function" && (r.node_type !== "function_expression" || r.body.includes(`function ${r.symbol}`));
+      r.symbol != null && r.node_type !== "arrow_function" && r.node_type !== "generator_function" && (r.node_type !== "function_expression" || r.body.includes(`function ${r.symbol}`));
     for (const h of hits) {
       if (h.chunk) continue; // an indexed-md section hit already IS one chunk — keep its own range
       h.chunk = null;

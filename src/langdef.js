@@ -38,7 +38,7 @@ export const LANGDEFS = {
   js: {
     format: "js",
     grammar: "tree-sitter-javascript.wasm",
-    defTypes: ["function_declaration", "method_definition", "class_declaration", "arrow_function", "function_expression"],
+    defTypes: ["function_declaration", "method_definition", "class_declaration", "arrow_function", "function_expression", "generator_function_declaration", "generator_function"],
     importTypes: ["import_statement"],
     requireCalls: true,
     callTypes: ["call_expression", "new_expression", ...JSX_TYPES],
@@ -48,7 +48,7 @@ export const LANGDEFS = {
   ts: {
     format: "ts",
     grammar: "tree-sitter-typescript.wasm",
-    defTypes: ["function_declaration", "method_definition", "class_declaration", "arrow_function", "function_expression", "interface_declaration", "type_alias_declaration", "enum_declaration", "abstract_class_declaration"],
+    defTypes: ["function_declaration", "method_definition", "class_declaration", "arrow_function", "function_expression", "generator_function_declaration", "generator_function", "interface_declaration", "type_alias_declaration", "enum_declaration", "abstract_class_declaration"],
     importTypes: ["import_statement"],
     requireCalls: true,
     callTypes: ["call_expression", "new_expression"],
