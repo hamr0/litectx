@@ -48,7 +48,7 @@ const same = (a, b) => !!a && !!b && a.id === b.id;
 const isStatementEdge = (t) => /statement$|declaration$|^block$|^program$|^module$/.test(t);
 
 // `require("x")`, `require("x").y`, `await require…` — the right-hand side of a CJS import binding
-function isRequireValue(v) {
+export function isRequireValue(v) {
   if (!v) return false;
   if (v.type === "call_expression") return v.childForFieldName("function")?.text === "require";
   if (v.type === "member_expression") return isRequireValue(v.childForFieldName("object"));

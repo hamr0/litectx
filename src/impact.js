@@ -15,7 +15,7 @@ import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { basename, join, relative, extname, isAbsolute, normalize } from "node:path";
 import { isJsTs, langForExt } from "./langdef.js";
-import { analyzeBody, callSitesOf, callSitesAndMentions, reExportsOf, importBindingsOf } from "./chunker.js";
+import { analyzeBody, callSitesOf, callSitesAndMentions, reExportsOf, importBindingsOf, moduleConstants } from "./chunker.js";
 import { NOISE_KINDS, KIND_LABELS } from "./mentions.js";
 import { loadTsPaths, specResolvesTo } from "./tsalias.js";
 
@@ -142,16 +142,19 @@ export function riskBucket(n) {
  *   0-caller result would be a §7.2 false isolation (the one dangerous error), so we refuse.
  */
 export async function computeImpact(store, root, include, symbol, opts = {}) {
-  const allDefs = store.symbolDefs(symbol);
+  const indexedDefs = store.symbolDefs(symbol);
+  const allDefs = indexedDefs.length ? indexedDefs : await constantDefs(store, root, include, symbol);
   // tolerate an absolute or ./-prefixed path; defs are stored repo-relative
   const file = opts.file ? normalize(isAbsolute(opts.file) ? relative(root, opts.file) : opts.file) : null;
   const defs = file ? allDefs.filter((d) => d.path === file) : allDefs;
   if (!defs.length) return null;
 
   // every same-name def is a definition, not a usage — also the ones the `file` pick left out
-  const defRanges = allDefs.map((d) => ({ path: d.path, start: d.start_line, end: d.end_line }));
-  const inOwnDef = (relPath, line) =>
-    defRanges.some((r) => r.path === relPath && line >= r.start && line <= r.end);
+  // A function bound to a name (`const save = () => api.save()`) is often a wrapper: a `.save` inside it is
+  // someone else's `save`, so member accesses inside a bound def stay counted.
+  const defRanges = allDefs.map((d) => ({ path: d.path, start: d.start_line, end: d.end_line, bound: d.node_type === "arrow_function" || d.node_type === "function_expression" }));
+  const inOwnDef = (relPath, line, member = false) =>
+    defRanges.some((r) => r.path === relPath && line >= r.start && line <= r.end && !(member && r.bound));
 
   // ---- callees + complexity: tree-sitter walk of each def body (§7.1, no rg) ----
   const known = store.allSymbolNames();
@@ -171,9 +174,11 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   /** @type {Map<string, { abs: string, lines: number[], positions: { row: number, col: number }[] }>} */
   const byFile = new Map();
   for (const m of matches) {
-    if (inOwnDef(m.rel, m.line)) continue; // the definition itself is not a usage
-    mentions += m.count;
-    const positions = m.cols.map((col) => ({ row: m.line, col }));
+    // the definition itself is not a usage
+    const cols = m.cols.filter((_, i) => !inOwnDef(m.rel, m.line, m.members[i]));
+    if (!cols.length) continue;
+    mentions += cols.length;
+    const positions = cols.map((col) => ({ row: m.line, col }));
     const e = byFile.get(m.rel);
     if (e) {
       e.lines.push(m.line);
@@ -238,7 +243,7 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
     closingTags += r.closingTags ?? 0;
     if (r.kinds?.import) importers.add(rel);
     for (const site of r.sites) {
-      if (inOwnDef(rel, site.line)) continue; // self-recursion isn't an external consumer
+      if (inOwnDef(rel, site.line, site.member)) continue; // self-recursion isn't an external consumer
       callers.push({ path: rel, line: site.line, symbol: site.enclosing });
     }
   }
@@ -313,6 +318,35 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
     callees: [...callees].sort(),
     hedges,
   };
+}
+
+/**
+ * `symbol` has no def-node: look for it as a module-level constant, on demand, in the indexed files
+ * that mention it. Def rows shaped like {@link import("./store.js").Store#symbolDefs}.
+ * @param {import("./store.js").Store} store
+ * @param {string} root
+ * @param {string[]} include
+ * @param {string} symbol
+ */
+async function constantDefs(store, root, include, symbol) {
+  /** @type {{ path: string, format: string, node_type: string, start_line: number, end_line: number, body: string }[]} */
+  const out = [];
+  if (!/^[\p{ID_Start}_$][\p{ID_Continue}$]*$/u.test(symbol)) return out; // not a name a declaration can bind
+  const indexed = store.loadIndex();
+  for (const path of rgListFiles(symbol, root, include, missedByRg(store, root, include)).sort()) {
+    const format = fmtOf(path);
+    if (!format || !indexed.has(path)) continue;
+    let body;
+    try {
+      body = readFileSync(join(root, path), "utf8");
+    } catch {
+      continue;
+    }
+    for (const c of await moduleConstants(format, body, symbol)) {
+      out.push({ path, format, node_type: "constant", start_line: c.startLine, end_line: c.endLine, body: c.text });
+    }
+  }
+  return out;
 }
 
 /**
@@ -403,11 +437,11 @@ function rgSweep(flags, pattern, root, include, extra, maxBuffer) {
  * @param {string} root
  * @param {string[]} include
  * @param {string[]} extra
- * @returns {{ rel: string, abs: string, line: number, count: number, cols: number[] }[]}
+ * @returns {{ rel: string, abs: string, line: number, cols: number[], members: boolean[] }[]}  `members[i]`: hit i follows a `.`
  */
 function rgWordMatches(name, root, include, extra) {
   const out = rgSweep(["--json", "-F", "-w"], name, root, include, extra, 128 * 1024 * 1024);
-  /** @type {{ rel: string, abs: string, line: number, count: number, cols: number[] }[]} */
+  /** @type {{ rel: string, abs: string, line: number, cols: number[], members: boolean[] }[]} */
   const res = [];
   for (const line of out.split("\n")) {
     if (!line) continue;
@@ -426,8 +460,8 @@ function rgWordMatches(name, root, include, extra) {
       rel: relative(root, abs),
       abs,
       line: ev.data.line_number - 1,
-      count: (ev.data.submatches || []).length || 1,
       cols: cols.length ? cols : [0],
+      members: cols.map((c) => lineText[c - 1] === "."),
     });
   }
   return res;
@@ -446,7 +480,7 @@ function rgWordMatches(name, root, include, extra) {
  * @param {string[]} extra   indexed files `rg` must be given by name ({@link missedByRg})
  * @param {string} symbol
  * @param {{ path: string, format: string, body: string }[]} defs
- * @param {(relPath: string, line: number) => boolean} inOwnDef
+ * @param {(relPath: string, line: number, member?: boolean) => boolean} inOwnDef
  * @param {Set<string>} importers  filled with the barrels and the files importing the alias from them
  * @param {Set<string>} unparsed    filled with files whose call confirmation failed to parse
  * @returns {Promise<Caller[]>}
@@ -508,7 +542,7 @@ async function aliasCallers(root, include, extra, symbol, defs, inOwnDef, import
       const sites = await callSitesOf(fmt, body, name, status);
       if (status.failed) unparsed.add(rel);
       for (const site of sites) {
-        if (inOwnDef(rel, site.line)) continue;
+        if (inOwnDef(rel, site.line, site.member)) continue;
         const key = `${rel}:${site.line}`;
         if (seen.has(key)) continue;
         seen.add(key);

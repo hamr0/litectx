@@ -941,7 +941,7 @@ export class Store {
         // code-aware FTS body (§5 mechanism 3): identifier-split + path + symbol names folded
         // in by `indexBody`. Symbol names (already in body) repeated as `extra` so a file's own
         // declarations get a small term-frequency lift over names it merely references.
-        const extra = /** @type {string[]} */ ((u.nodes ?? []).map((c) => c.symbol).filter(Boolean));
+        const extra = /** @type {string[]} */ ((u.nodes ?? []).map((c) => (c.quiet ? null : c.symbol)).filter(Boolean));
         // indexed md → one `docs` row PER heading section (each with its own line range + vector, via
         // `doc_sections`); everything else (code, md the chunker returned nothing for) stays one row per file.
         const sectioned = u.kind === "doc" && u.format === "md" && (u.nodes?.length ?? 0) > 0;
@@ -2077,11 +2077,11 @@ export class Store {
    * Every node defining symbol `name` (over-count: a name defined in N files returns N rows). The
    * def's `body` powers callee/complexity analysis (impact, slice 5); `format` routes the parser.
    * @param {string} name
-   * @returns {{ path: string, format: string, start_line: number, end_line: number, body: string }[]}
+   * @returns {{ path: string, format: string, node_type: string, start_line: number, end_line: number, body: string }[]}
    */
   symbolDefs(name) {
     return /** @type {any} */ (
-      this.db.prepare("SELECT path, format, start_line, end_line, body FROM nodes WHERE symbol = ? ORDER BY path, start_line").all(name)
+      this.db.prepare("SELECT path, format, node_type, start_line, end_line, body FROM nodes WHERE symbol = ? ORDER BY path, start_line").all(name)
     );
   }
 
@@ -2409,6 +2409,11 @@ export class Store {
       a.start_line <= b.start_line && a.end_line >= b.end_line && a.end_line - a.start_line > b.end_line - b.start_line;
     /** @type {(r: {start_line:number,end_line:number}) => number} */
     const span = (r) => r.end_line - r.start_line;
+    // A function VALUE named after its binding (`const f = () => {}`, mostly small locals) ranks as anonymous
+    // here: the pointer goes to its declared container, and it keeps its own name only when it has none.
+    /** @type {(r: {symbol: string|null, node_type: string, body: string}) => boolean} */
+    const declared = (r) =>
+      r.symbol != null && r.node_type !== "arrow_function" && (r.node_type !== "function_expression" || r.body.includes(`function ${r.symbol}`));
     for (const h of hits) {
       if (h.chunk) continue; // an indexed-md section hit already IS one chunk — keep its own range
       h.chunk = null;
@@ -2430,16 +2435,16 @@ export class Store {
       for (const x of pool) {
         if (
           x.s > best.s ||
-          (x.s === best.s && x.r.symbol != null && best.r.symbol == null) ||
-          (x.s === best.s && (x.r.symbol != null) === (best.r.symbol != null) && span(x.r) < span(best.r))
+          (x.s === best.s && declared(x.r) && !declared(best.r)) ||
+          (x.s === best.s && declared(x.r) === declared(best.r) && span(x.r) < span(best.r))
         )
           best = x;
       }
       // an anonymous winner is labeled with its nearest (smallest) named container
       let c = best.r;
-      if (c.symbol == null) {
+      if (!declared(c)) {
         let named = null;
-        for (const o of rows) if (o.symbol != null && contains(o, c) && (!named || span(o) < span(named))) named = o;
+        for (const o of rows) if (declared(o) && contains(o, c) && (!named || span(o) < span(named))) named = o;
         if (named) c = named;
       }
       h.chunk = { symbol: c.symbol, nodeType: c.node_type, startLine: c.start_line, endLine: c.end_line };

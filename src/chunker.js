@@ -10,7 +10,7 @@
 
 import { fileURLToPath } from "node:url";
 import { isJsTs, LANGDEFS, langForExt } from "./langdef.js";
-import { classifyMention } from "./mentions.js";
+import { classifyMention, isRequireValue } from "./mentions.js";
 import { dirname, join, extname } from "node:path";
 import Parser from "web-tree-sitter";
 
@@ -28,6 +28,7 @@ const parsers = new Map();
  * @property {number} startLine    0-based, inclusive
  * @property {number} endLine      0-based, inclusive
  * @property {string} text         chunk source text
+ * @property {boolean} [quiet]     `symbol` is indexed for lookup but not term-boosted in recall
  */
 
 /** Test seam (impact's confirm pass only): set `hook` to a function that throws to simulate a parser failure. */
@@ -64,9 +65,35 @@ function collectDefs(node, defTypes, out) {
   return out;
 }
 
+// A function VALUE has no name of its own: it takes the one it is bound to — `const f = () => {}`, a class
+// field `handle = () => {}`, or a CommonJS export `exports.f = function () {}`. Other assignments
+// (`obj.f = () => {}`, `console.log = …`) patch someone else's name and define nothing.
+const FN_VALUE = new Set(["arrow_function", "function_expression"]);
+// the binding parent → the field holding the value, and the fields that can hold the name (js / ts grammar)
+const BINDERS = {
+  variable_declarator: ["value", ["name"]],
+  public_field_definition: ["value", ["name"]],
+  field_definition: ["value", ["property"]],
+  assignment_expression: ["right", ["left"]],
+};
+// declarations whose names are in the index but must not weigh on recall (see `quiet`)
+const QUIET_TYPES = new Set(["enum_declaration", "abstract_class_declaration"]);
+
+function boundName(node) {
+  const p = node.parent;
+  const binder = FN_VALUE.has(node.type) && p ? BINDERS[p.type] : null;
+  if (!binder || p.childForFieldName(binder[0])?.id !== node.id) return null;
+  let n = null;
+  for (const f of binder[1]) n ??= p.childForFieldName(f);
+  if (p.type === "assignment_expression") {
+    if (n?.type !== "member_expression" || !["exports", "module.exports"].includes(n.childForFieldName("object")?.text)) return null;
+    n = n.childForFieldName("property");
+  }
+  return n && /identifier$/.test(n.type) ? n.text : null; // not a destructuring pattern or `a["b"]`
+}
+
 function symbolName(node) {
-  const n = node.childForFieldName("name");
-  return n ? n.text : null;
+  return node.childForFieldName("name")?.text ?? boundName(node);
 }
 
 function fileChunk(body) {
@@ -95,8 +122,13 @@ function chunkTree(lang, body, tree) {
     // a symbol's own documentation must ride IN its chunk, not orphan into `preamble` — JS/TS JSDoc
     // is a sibling node ABOVE the def, so extend the chunk upward over an adjacent doc-comment block.
     const start = docStartRow(lines, d.startPosition.row);
+    const symbol = symbolName(d);
+    // names recall's FTS body never carried (bound values, enum / abstract class): kept out of its
+    // symbol-name term lift, so naming them for impact leaves ranking unchanged.
+    const quiet = symbol !== null && (QUIET_TYPES.has(d.type) || !d.childForFieldName("name"));
     return {
-      symbol: symbolName(d),
+      symbol,
+      ...(quiet && { quiet }),
       nodeType: d.type,
       startLine: start,
       endLine: d.endPosition.row,
@@ -377,6 +409,47 @@ function signatureFromDef(located, format, body) {
   return { name, signature };
 }
 
+// ---- module-level constants: defs for impact() only, never chunks (recall and the index stay as they are) ----
+
+/**
+ * The module-level declarations of `name`: JS/TS `const|let|var name = …` (exported or not), Python
+ * `name = …`. An import binding (`const x = require(…)`) declares nothing here. Parse failure → [].
+ * @param {string} format  "py" | "js" | "ts" | "tsx"
+ * @param {string} body    file contents
+ * @param {string} name
+ * @returns {Promise<{ startLine: number, endLine: number, text: string }[]>}  lines are 0-based
+ */
+export async function moduleConstants(format, body, name) {
+  const lang = LANGDEFS[format];
+  if (!lang) return [];
+  let tree;
+  try {
+    tree = (await parserFor(lang)).parse(body);
+  } catch {
+    return [];
+  }
+  try {
+    /** @type {{ startLine: number, endLine: number, text: string }[]} */
+    const out = [];
+    for (const top of tree.rootNode.namedChildren) {
+      const st = top.type === "export_statement" ? top.childForFieldName("declaration") : top;
+      if (!st) continue;
+      const decls =
+        st.type === "lexical_declaration" || st.type === "variable_declaration" ? st.namedChildren
+        : st.type === "expression_statement" && st.namedChild(0)?.type === "assignment" ? [st.namedChild(0)]
+        : [];
+      for (const d of decls) {
+        if (d.childForFieldName(format === "py" ? "left" : "name")?.text !== name) continue;
+        if (isRequireValue(d.childForFieldName("value"))) continue;
+        out.push({ startLine: st.startPosition.row, endLine: st.endPosition.row, text: top.text });
+      }
+    }
+    return out;
+  } finally {
+    tree.delete();
+  }
+}
+
 // ---- impact view (slice 5) primitives — all tree-sitter, no rg here (§7.1) ----
 
 // The called NAME from a call node's `function` field: a bare identifier, or the rightmost
@@ -416,8 +489,7 @@ function calleeNode(n) {
 function enclosingDef(node, defTypes) {
   for (let p = node.parent; p; p = p.parent) {
     if (defTypes.has(p.type)) {
-      const n = p.childForFieldName("name");
-      return n ? n.text : null;
+      return symbolName(p);
     }
   }
   return null;
@@ -470,14 +542,15 @@ function confirmWalk(tree, lang, name) {
   const callT = new Set(lang.callTypes);
   const defT = new Set(lang.defTypes);
   const decoT = new Set(lang.decoratorTypes ?? []);
-  /** @type {{ line: number, enclosing: string|null }[]} */
+  /** @type {{ line: number, enclosing: string|null, member?: true }[]} */
   const sites = [];
   /** @type {Map<number, [number, number]>} */
   const ids = new Map();
   (function walk(n) {
     if (callT.has(n.type) && calleeName(calleeNode(n)) === name) {
-      sites.push({ line: n.startPosition.row, enclosing: enclosingDef(n, defT) });
       const c = calleeNode(n);
+      const member = c.type === "member_expression" || c.type === "attribute"; // `obj.name()`
+      sites.push({ line: n.startPosition.row, enclosing: enclosingDef(n, defT), ...(member && { member }) });
       ids.set(n.id, [c.startIndex, c.endIndex]);
     } else if (decoT.has(n.type)) {
       // a bare `@name` / `@a.name` decorator APPLIES (= calls) `name` at decoration time. Skip the
@@ -502,7 +575,7 @@ function confirmWalk(tree, lang, name) {
  * @param {string} name    callee name to confirm
  * @param {{ failed?: boolean }} [status]  set `failed = true` when the file could not be parsed (the `[]` is then
  *   "unknown", not "no calls")
- * @returns {Promise<{ line: number, enclosing: string|null }[]>}  line is 0-based
+ * @returns {Promise<{ line: number, enclosing: string|null, member?: true }[]>}  line is 0-based
  */
 export async function callSitesOf(format, body, name, status) {
   const lang = LANGDEFS[format];
@@ -532,7 +605,7 @@ export async function callSitesOf(format, body, name, status) {
  * @param {string} body
  * @param {string} name
  * @param {{ row: number, col: number }[]} mentions
- * @returns {Promise<{ sites: { line: number, enclosing: string|null }[], kinds: Record<string, number> | null, closingTags?: number, failed?: boolean }>}
+ * @returns {Promise<{ sites: { line: number, enclosing: string|null, member?: true }[], kinds: Record<string, number> | null, closingTags?: number, failed?: boolean }>}
  */
 export async function callSitesAndMentions(format, body, name, mentions) {
   const lang = LANGDEFS[format];
