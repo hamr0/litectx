@@ -644,7 +644,9 @@ dangerous (a false "isolated → safe" breaks hidden consumers). So:
   (`.md`, `.markdown`, `.rst`, `.txt`) are reported in `mentions` but not counted. Inside a string, the
   name counts when the whole literal is the name (`x["name"]`, event names), when it is joined into a
   path (`mock.patch("pkg.mod.name")`, `"pkg.mod:name"`, `"#name"`) or written as a call
-  (`onclick="name()"`); in prose, and in an `import` / `require` file specifier, it does not. So does
+  (`onclick="name()"`); in prose, and in a static `import` / `export … from` file specifier, it does not.
+  An inline `require()` / `import()` specifier counts, as an import (`app.use(require("./auth"))`), unless its
+  declarator already binds the name (`const auth = require("./auth")`, counted once). So does
   anything that could not be classified: past the 300-file confirm cap, unreadable, unparsable, or a
   file type with no parser (`.vue`, `.svelte`, `.html` … from a custom `include`).
   Resolution is by **name only** (no receiver typing — that's the LSP we don't have), so a common

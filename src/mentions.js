@@ -58,8 +58,20 @@ export function isRequireValue(v) {
 
 const isSpecifier = (s) => {
   const p = s.parent;
-  if (p?.type === "import_statement" || p?.type === "export_statement") return same(p.childForFieldName("source"), s);
-  return p?.type === "arguments" && ["require", "import"].includes(p.parent?.childForFieldName("function")?.text);
+  return (p?.type === "import_statement" || p?.type === "export_statement") && same(p.childForFieldName("source"), s);
+};
+
+// The kind of `s` as the specifier of a `require()` / `import()` call, null when it is not one. The call is
+// itself the use of the module (`app.use(require("./auth"))`, `lazy(() => import("./Auth"))`) → "import";
+// unless the same declarator binds `name` (`const auth = require("./auth")`), already counted → noise.
+const callSpecifierKind = (s, name) => {
+  const args = s.parent;
+  const call = args?.type === "arguments" ? args.parent : null;
+  if (!call || !["require", "import"].includes(call.childForFieldName("function")?.text)) return null;
+  let v = call;
+  while (v.parent?.type === "await_expression" || v.parent?.type === "member_expression") v = v.parent;
+  const bound = v.parent?.type === "variable_declarator" ? v.parent.childForFieldName("name")?.text : null;
+  return bound === name ? "string_text" : "import";
 };
 
 // `module.exports`, `module.exports.x`, `exports.x` — the target of a CommonJS export assignment
@@ -134,8 +146,13 @@ export function classifyMention(n, name, fmt, body, at) {
     // a whole-literal match is a name used as a KEY (dispatch table, event name, reflection) — actionable.
     // So is a name joined into a path (`patch("pkg.mod.fn")`, `"pkg.mod:fn"`, `"#save"`) or written as a
     // call (`onclick="save()"`): that is a reference renaming breaks. Prose (space before it) is not.
-    // the specifier of an import / require names a FILE (`from "./Card"`), which renaming a symbol leaves alone
-    if (inner !== name && isSpecifier(strNode)) return "string_text";
+    // the specifier of a static import names a FILE (`from "./Card"`), which renaming a symbol leaves alone.
+    // An inline require()/import() specifier is the only trace of the use, so it counts (§7.2).
+    if (inner !== name) {
+      if (isSpecifier(strNode)) return "string_text";
+      const kind = callSpecifierKind(strNode, name);
+      if (kind) return kind;
+    }
     if (inner === name || /[.:/#]/.test(body[at - 1] ?? "") || body[at + name.length] === "(") return "string_key";
     return fmt === "py" && inTypeString(inner, name, body, at) ? "string_key" : "string_text";
   }

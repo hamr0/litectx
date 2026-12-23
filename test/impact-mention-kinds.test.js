@@ -274,3 +274,22 @@ test("a Python forward-ref annotation string counts; prose with commas or bracke
   assert.equal(r.codeMentions, 6, "the six annotations; the three log lines are prose");
   assert.equal(r.risk, "medium");
 });
+
+test("an inline require() specifier is a use of the module: app.use(require(\"./auth\")) counts (§7.2)", async () => {
+  const use = (p) => [`const app = require("express")();`, `app.use(require("${p}"));`];
+  const r = await impactOf(
+    { "auth.js": ["module.exports = function auth(q, s, next) {", "  next();", "};"], "a.js": use("./auth"), "b.js": use("./auth"), "c.js": use("./auth") },
+    "auth"
+  );
+  assert.equal(r.refCount, 3, JSON.stringify(r.hedges));
+  assert.equal(r.risk, "medium");
+  assert.deepEqual(r.importedBy, ["a.js", "b.js", "c.js"]);
+});
+
+test("a lazy import() specifier counts; a specifier whose binding already carries the name does not double count", async () => {
+  const lib = ["export default function Panel() {", "  return 1;", "}"];
+  const lazy = await impactOf({ "Panel.js": lib, "app.js": ['import React from "react";', 'export const View = React.lazy(() => import("./Panel"));'] }, "Panel");
+  assert.equal(lazy.refCount, 1, JSON.stringify(lazy.hedges));
+  const bound = await impactOf({ "Panel.js": lib, "app.js": ['const Panel = require("./Panel");', "module.exports = 1;"] }, "Panel");
+  assert.equal(bound.refCount, 1, "the binding, not also the file path");
+});
