@@ -343,7 +343,7 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
  *   `stale`: the files whose definitions were replaced or dropped
  */
 async function currentDefs(store, root, include, symbol) {
-  let defs = store.symbolDefs(symbol);
+  let defs = store.symbolDefs(symbol).filter((d) => fmtOf(d.path)); // a markdown heading is not a definition
   const indexed = store.loadIndex();
   const paths = [...indexed.keys()].filter((p) => fmtOf(p));
   const changed = new Map(diffFiles(root, paths, indexed).upserts.map((u) => [u.path, u.body]));

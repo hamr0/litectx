@@ -2086,13 +2086,13 @@ export class Store {
   }
 
   /**
-   * The set of all symbol names defined anywhere in the index — used to resolve a call's callee to
+   * The set of all symbol names defined in code anywhere in the index (md headings are not symbols) — used to resolve a call's callee to
    * an intra-repo definition (a callee not in this set is external: stdlib/3rd-party, dropped).
    * @returns {Set<string>}
    */
   allSymbolNames() {
     const rows = /** @type {{ symbol: string }[]} */ (
-      this.db.prepare("SELECT DISTINCT symbol FROM nodes WHERE symbol IS NOT NULL").all()
+      this.db.prepare("SELECT DISTINCT symbol FROM nodes WHERE symbol IS NOT NULL AND kind = 'code'").all()
     );
     return new Set(rows.map((r) => r.symbol));
   }
