@@ -59,6 +59,9 @@ export function rgSpawnFailed(e) {
   return !!e && typeof e.syscall === "string" && e.syscall.startsWith("spawnSync") && e.signal == null;
 }
 
+// sweeps cut off by the output buffer, process-wide; computeImpact compares it before and after its own run
+let truncations = 0;
+
 /**
  * Run `rg` and return its stdout. Both impact sweeps route through here so the ENOENT signal cannot
  * be true of one call site and false of the other: a spawn failure throws {@link RipgrepMissingError}
@@ -75,6 +78,7 @@ function runRg(args, maxBuffer) {
     if (rgSpawnFailed(e)) throw new RipgrepMissingError();
     // rg exits 1 on "no matches" (a valid empty) and may leave partial JSON on other non-zero exits;
     // use that stdout if present, else treat as an empty result.
+    if (e?.code === "ENOBUFS") truncations++; // the salvaged output is partial: impact() says so
     if (e && typeof e.stdout === "string" && e.stdout) return e.stdout;
     return "";
   }
@@ -145,6 +149,7 @@ export function riskBucket(n) {
  *   0-caller result would be a §7.2 false isolation (the one dangerous error), so we refuse.
  */
 export async function computeImpact(store, root, include, symbol, opts = {}) {
+  const truncatedBefore = truncations;
   const { defs: allDefs, stale } = await currentDefs(store, root, include, symbol);
   // tolerate an absolute or ./-prefixed path; defs are stored repo-relative
   const file = opts.file ? normalize(isAbsolute(opts.file) ? relative(root, opts.file) : opts.file) : null;
@@ -317,6 +322,10 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
     hedges.push(`${found} — review candidate, NOT a confirmed isolation (§7.2)`);
   }
 
+  if (truncations > truncatedBefore) {
+    hedges.push("caller sweep output was truncated (too many matches) — callers and counts are a floor, the risk may be higher (§7.2)");
+  }
+
   return {
     symbol,
     defs: defs.map((d) => ({ path: d.path, startLine: d.start_line, endLine: d.end_line })),
@@ -442,10 +451,13 @@ function unconfirmedHedge(kinds, unclassified, notCounted) {
  * Which files under `root` a sweep walks: the indexed extensions, hidden dirs included (`.github/scripts`
  * holds real callers); `.gitignore` still applies, so untracked build output and node_modules stay out.
  * @param {string[]} include
+ * @param {string} root
  * @returns {string[]} rg args
  */
-function rgScope(include) {
-  return ["--hidden", ...include.flatMap((e) => ["-g", `*${e}`]), "-g", "!.git", "-g", "!.venv"];
+function rgScope(include, root) {
+  // outside git there is no .gitignore to keep installed packages out
+  const skip = existsSync(join(root, ".git")) ? [".git", ".venv"] : [".git", ".venv", "node_modules"];
+  return ["--hidden", ...include.flatMap((e) => ["-g", `*${e}`]), ...skip.flatMap((d) => ["-g", `!${d}`])];
 }
 
 /**
@@ -458,7 +470,7 @@ function rgScope(include) {
  * @returns {string[]} absolute paths
  */
 function missedByRg(store, root, include) {
-  const out = runRg(["--files", "--null", ...rgScope(include), "--", root], 64 * 1024 * 1024);
+  const out = runRg(["--files", "--null", ...rgScope(include, root), "--", root], 64 * 1024 * 1024);
   const walked = new Set(out.split("\0").filter(Boolean).map((p) => relative(root, p)));
   const missed = [];
   for (const p of store.loadIndex().keys()) {
@@ -484,7 +496,7 @@ function missedByRg(store, root, include) {
  * @returns {string} concatenated stdout
  */
 function rgSweep(flags, pattern, root, include, extra, maxBuffer) {
-  let out = runRg([...flags, ...rgScope(include), "--", pattern, root], maxBuffer);
+  let out = runRg([...flags, ...rgScope(include, root), "--", pattern, root], maxBuffer);
   for (let i = 0; i < extra.length; ) {
     const batch = [];
     for (let size = 0; i < extra.length && size < 100_000; i++) {

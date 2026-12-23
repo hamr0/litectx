@@ -30,3 +30,38 @@ test("imported-by is capped like called-by; an import on a BOM line is read as a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("outside git, installed packages are not swept", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "litectx-nogit-"));
+  mkdirSync(join(dir, "node_modules"));
+  writeFileSync(join(dir, "a.js"), "export function target() {}\n");
+  writeFileSync(join(dir, "node_modules", "dep.js"), "target();\n");
+  const ctx = new LiteCtx({ root: dir });
+  try {
+    await ctx.index();
+    const r = await ctx.impact("target");
+    assert.equal(r?.mentions, 0);
+    assert.deepEqual(r?.callers, []);
+  } finally {
+    ctx.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a sweep that overflows the output buffer says the counts are a floor", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "litectx-overflow-"));
+  mkdirSync(join(dir, ".git"));
+  // the def file's stem must not occur in the big file, or the alias pass would parse all of it
+  writeFileSync(join(dir, "zz.js"), "export function target() {}\n");
+  const ctx = new LiteCtx({ root: dir });
+  try {
+    await ctx.index();
+    // one line of 2.5M hits: rg's JSON for it passes 128 MB (written after indexing, so nothing else parses it)
+    writeFileSync(join(dir, "min.js"), "target;".repeat(2_500_000));
+    const r = await ctx.impact("target");
+    assert.ok(r?.hedges.some((h) => /truncated/.test(h)), JSON.stringify(r?.hedges));
+  } finally {
+    ctx.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
