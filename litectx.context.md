@@ -692,9 +692,9 @@ dangerous (a false "isolated → safe" breaks hidden consumers). So:
 
   Only direct calls of the new name are confirmed (a renamed binding passed as a callback is not), and
   bare workspace-package specifiers do not resolve for the export-side cases.
-- **A call through `super` counts.** `super.hook()` / Python `super().hook()` inside another `hook` is a
-  caller; plain self-recursion is not. Delegation through another receiver (`self.base.hook()`) inside a
-  same-named def is not counted.
+- **Delegation inside a same-named def counts.** `self._db.close()` inside `close`, `this.inner.run()`
+  inside `run`, `super().hook()` inside `hook` are callers. Self-recursion (`x()`, `this.x()`, `self.x()`) is
+  not. Any other receiver counts, so some tree recursion (`n.next.walk()`) is over-counted.
 - **Callers inside callbacks** are attributed to the nearest named function around them.
 - **Markdown headings are not definitions.** A section titled like a symbol never appears under `defs`.
 - **A stale index does not drop callers.** Files changed since the last `index()` are re-chunked in

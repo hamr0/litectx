@@ -32,7 +32,7 @@ surface (litectx-prd.md:208-212):
 | field | default | knob |
 |---|---|---|
 | `root` | *(required)* | repo root to index |
-| `include` | `.ts .js .mjs .cjs .py .md` | which file extensions to index |
+| `include` | `.ts .tsx .mts .cts .js .mjs .cjs .jsx .py .pyi .md` | which file extensions to index |
 | `pathspecs` | — | git pathspecs to scope the index |
 | `childRepos` | `false` | `root` is a folder of git repos: index every repo one level down, paths prefixed `<repo>/` (see `litectx.context.md`) |
 | `dbPath` | `<root>/.litectx/index.db` | the single SQLite file (`:memory:` = ephemeral) |
