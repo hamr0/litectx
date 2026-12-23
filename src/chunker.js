@@ -407,13 +407,61 @@ function signatureFromDef(located, format, body) {
 
 // ---- module-level constants: defs for impact() only, never chunks (recall and the index stay as they are) ----
 
+/** @typedef {{ startRow: number, startCol: number, endRow: number, endCol: number }} Span  0-based, end exclusive */
+
+/** @returns {Span} */
+const spanOf = (/** @type {any} */ n) => ({ startRow: n.startPosition.row, startCol: n.startPosition.column, endRow: n.endPosition.row, endCol: n.endPosition.column });
+
+/** the `name = <node>` / `{ name: <node> }` / `exports.name = <node>` around a def-node, when it is what names it */
+function namingParent(node, name) {
+  const p = node.parent;
+  if (!p || (p.childForFieldName("value") ?? p.childForFieldName("right"))?.id !== node.id) return null;
+  const key = p.childForFieldName("name") ?? p.childForFieldName("property") ?? p.childForFieldName("key") ?? p.childForFieldName("left");
+  return (key?.childForFieldName("property") ?? key)?.text === name ? p : null;
+}
+
+/**
+ * Where each def-node of `name` sits, to the column: the node, widened to the binding that names it
+ * (`name = () => …`), plus each comment of its doc block. Line ranges are not enough:
+ * `const f = () => 1; f();` uses `f` on the line that defines it. Parse failure → [].
+ * @param {string} format
+ * @param {string} body
+ * @param {string} name
+ * @returns {Promise<(Span & { bound: boolean })[]>}  `bound`: the def is a function value (its comments too)
+ */
+export async function defSpans(format, body, name) {
+  const lang = LANGDEFS[format];
+  if (!lang) return [];
+  let tree;
+  try {
+    tree = (await parserFor(lang)).parse(body);
+  } catch {
+    return [];
+  }
+  try {
+    const lines = body.split("\n");
+    const comments = collectDefs(tree.rootNode, ["comment"], []);
+    return collectDefs(tree.rootNode, lang.defTypes, [])
+      .filter((d) => symbolName(d) === name)
+      .flatMap((d) => {
+        const row = d.startPosition.row;
+        const docRow = docStartRow(lines, row);
+        const docs = comments.filter((c) => c.startPosition.row >= docRow && c.endIndex <= d.startIndex);
+        const bound = FN_VALUE.has(d.type);
+        return [namingParent(d, name) ?? d, ...docs].map((n) => ({ ...spanOf(n), bound }));
+      });
+  } finally {
+    tree.delete(); // WASM-heap tree: free it (not GC'd)
+  }
+}
+
 /**
  * The module-level declarations of `name`: JS/TS `const|let|var name = …` (exported or not), Python
  * `name = …`. An import binding (`const x = require(…)`) declares nothing here. Parse failure → [].
  * @param {string} format  "py" | "js" | "ts" | "tsx"
  * @param {string} body    file contents
  * @param {string} name
- * @returns {Promise<{ startLine: number, endLine: number, text: string }[]>}  lines are 0-based
+ * @returns {Promise<{ startLine: number, endLine: number, text: string, span: Span }[]>}  lines are 0-based
  */
 export async function moduleConstants(format, body, name) {
   const lang = LANGDEFS[format];
@@ -425,7 +473,7 @@ export async function moduleConstants(format, body, name) {
     return [];
   }
   try {
-    /** @type {{ startLine: number, endLine: number, text: string }[]} */
+    /** @type {{ startLine: number, endLine: number, text: string, span: Span }[]} */
     const out = [];
     for (const top of tree.rootNode.namedChildren) {
       const st = top.type === "export_statement" ? top.childForFieldName("declaration") : top;
@@ -437,7 +485,7 @@ export async function moduleConstants(format, body, name) {
       for (const d of decls) {
         if (d.childForFieldName(format === "py" ? "left" : "name")?.text !== name) continue;
         if (isRequireValue(d.childForFieldName("value"))) continue;
-        out.push({ startLine: st.startPosition.row, endLine: st.endPosition.row, text: top.text });
+        out.push({ startLine: st.startPosition.row, endLine: st.endPosition.row, text: top.text, span: spanOf(d) });
       }
     }
     return out;
@@ -538,7 +586,7 @@ function confirmWalk(tree, lang, name) {
   const callT = new Set(lang.callTypes);
   const defT = new Set(lang.defTypes);
   const decoT = new Set(lang.decoratorTypes ?? []);
-  /** @type {{ line: number, enclosing: string|null, member?: true, viaOther?: true }[]} */
+  /** @type {{ line: number, col: number, enclosing: string|null, member?: true, viaOther?: true }[]} */
   const sites = [];
   /** @type {Map<number, [number, number]>} */
   const ids = new Map();
@@ -548,14 +596,14 @@ function confirmWalk(tree, lang, name) {
       const member = c.type === "member_expression" || c.type === "attribute"; // `obj.name()`
       // a receiver other than `this`/`self` (`this.inner.name()`, `super().name()`) is someone else's `name`
       const viaOther = member && !["this", "self"].includes(c.childForFieldName("object")?.text ?? "");
-      sites.push({ line: n.startPosition.row, enclosing: enclosingDef(n, defT), ...(member && { member }), ...(viaOther && { viaOther }) });
+      sites.push({ line: n.startPosition.row, col: n.startPosition.column, enclosing: enclosingDef(n, defT), ...(member && { member }), ...(viaOther && { viaOther }) });
       ids.set(n.id, [c.startIndex, c.endIndex]);
     } else if (decoT.has(n.type)) {
       // a bare `@name` / `@a.name` decorator APPLIES (= calls) `name` at decoration time. Skip the
       // `@name(...)` form — its child is a call node already counted by the branch above (no double).
       const expr = n.namedChild(0);
       if (expr && !callT.has(expr.type) && calleeName(expr) === name) {
-        sites.push({ line: n.startPosition.row, enclosing: enclosingDef(n, defT) });
+        sites.push({ line: n.startPosition.row, col: n.startPosition.column, enclosing: enclosingDef(n, defT) });
         ids.set(n.id, [expr.startIndex, expr.endIndex]);
       }
     }
@@ -573,7 +621,7 @@ function confirmWalk(tree, lang, name) {
  * @param {string} name    callee name to confirm
  * @param {{ failed?: boolean }} [status]  set `failed = true` when the file could not be parsed (the `[]` is then
  *   "unknown", not "no calls")
- * @returns {Promise<{ line: number, enclosing: string|null, member?: true, viaOther?: true }[]>}  line is 0-based
+ * @returns {Promise<{ line: number, col: number, enclosing: string|null, member?: true, viaOther?: true }[]>}  line and col are 0-based
  */
 export async function callSitesOf(format, body, name, status) {
   const lang = LANGDEFS[format];
@@ -602,7 +650,7 @@ export async function callSitesOf(format, body, name, status) {
  * @param {string} body
  * @param {string} name
  * @param {{ row: number, col: number }[]} mentions
- * @returns {Promise<{ sites: { line: number, enclosing: string|null, member?: true, viaOther?: true }[], kinds: Record<string, number> | null, closingTags?: number, failed?: boolean }>}
+ * @returns {Promise<{ sites: { line: number, col: number, enclosing: string|null, member?: true, viaOther?: true }[], kinds: Record<string, number> | null, closingTags?: number, failed?: boolean }>}
  */
 export async function callSitesAndMentions(format, body, name, mentions) {
   const lang = LANGDEFS[format];

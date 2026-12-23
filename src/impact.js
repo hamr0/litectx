@@ -16,7 +16,7 @@ import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, extname, isAbsolute, normalize } from "node:path";
 import { isJsTs, langForExt } from "./langdef.js";
 import { diffFiles, SKIP_DIRS } from "./indexer.js";
-import { analyzeBody, chunkFile, callSitesOf, callSitesAndMentions, moduleLinksOf, moduleConstants } from "./chunker.js";
+import { analyzeBody, chunkFile, callSitesOf, callSitesAndMentions, moduleLinksOf, moduleConstants, defSpans } from "./chunker.js";
 import { NOISE_KINDS, KIND_LABELS } from "./mentions.js";
 import { loadTsPaths, specResolvesTo } from "./tsalias.js";
 import { buildResolveCtx, resolveImports } from "./edges.js";
@@ -163,14 +163,17 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   }
 
   // every same-name def is a definition, not a usage — also the ones the `file` pick left out
-  // A function bound to a name (`const save = () => api.save()`) is often a wrapper: a `.save` inside it is
-  // someone else's `save`, so member accesses inside a bound def stay counted.
-  const defRanges = allDefs.map((d) => ({ path: d.path, start: d.start_line, end: d.end_line, bound: ["arrow_function", "function_expression", "generator_function"].includes(d.node_type) }));
+  const ownSpans = await definitionSpans(root, symbol, allDefs);
   // `this.inner.name()` / `super().name()` inside a same-named def calls someone ELSE's: delegation, not
   // recursion. Only `name()`, `this.name()` and `self.name()` are self-recursion (tree walks over-count: safe).
-  const inOwnDef = (relPath, line, member = false, viaOther = false) =>
+  const inOwnDef = (relPath, row, col, member = false, viaOther = false) =>
     !viaOther &&
-    defRanges.some((r) => r.path === relPath && line >= r.start && line <= r.end && !(member && r.bound));
+    (ownSpans.get(relPath) ?? []).some(
+      (s) =>
+        !(member && s.bound) &&
+        (row > s.startRow || (row === s.startRow && col >= s.startCol)) &&
+        (row < s.endRow || (row === s.endRow && col < s.endCol)),
+    );
 
   // ---- callees + complexity: tree-sitter walk of each def body (§7.1, no rg) ----
   const known = store.allSymbolNames();
@@ -191,7 +194,7 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   const byFile = new Map();
   for (const m of matches) {
     // the definition itself is not a usage
-    const cols = m.cols.filter((_, i) => !inOwnDef(m.rel, m.line, m.members[i], m.others[i]));
+    const cols = m.cols.filter((c, i) => !inOwnDef(m.rel, m.line, c, m.members[i], m.others[i]));
     if (!cols.length) continue;
     mentions += cols.length;
     const positions = cols.map((col) => ({ row: m.line, col }));
@@ -262,7 +265,8 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
     closingTags += r.closingTags ?? 0;
     if (r.kinds?.import) importers.add(rel);
     for (const site of r.sites) {
-      if (inOwnDef(rel, site.line, site.member, site.viaOther)) continue; // self-recursion isn't an external consumer
+      const col = site.col - (site.line === 0 && body.charCodeAt(0) === 0xfeff ? 1 : 0); // as rg counts it
+      if (inOwnDef(rel, site.line, col, site.member, site.viaOther)) continue; // self-recursion isn't an external consumer
       callers.push({ path: rel, line: site.line, symbol: site.enclosing });
     }
   }
@@ -348,6 +352,38 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
     callees: [...callees].sort(),
     hedges,
   };
+}
+
+/**
+ * The exact spans of `defs` per file, read from disk (stored rows carry lines only). A file that can't be
+ * read or parsed has none, so its mentions are all counted (over-count safe). A span is `bound` when the
+ * def is a function bound to a name (`const save = () => api.save()`): often a wrapper, so a `.save` inside
+ * it is someone else's `save`, and member accesses there stay counted.
+ * @param {string} root
+ * @param {string} symbol
+ * @param {{ path: string, format: string, node_type: string, start_line: number, end_line: number }[]} defs
+ * @returns {Promise<Map<string, (import("./chunker.js").Span & { bound: boolean })[]>>}
+ */
+async function definitionSpans(root, symbol, defs) {
+  /** @type {Map<string, (import("./chunker.js").Span & { bound: boolean })[]>} */
+  const out = new Map();
+  for (const path of new Set(defs.map((d) => d.path))) {
+    let body;
+    try {
+      body = readFileSync(join(root, path), "utf8").replace(/^\uFEFF/, ""); // rg's columns don't count a BOM
+    } catch {
+      continue;
+    }
+    const own = defs.filter((d) => d.path === path);
+    const { format } = own[0];
+    out.set(
+      path,
+      own.some((d) => d.node_type === "constant")
+        ? (await moduleConstants(format, body, symbol)).map((c) => ({ ...c.span, bound: false }))
+        : await defSpans(format, body, symbol),
+    );
+  }
+  return out;
 }
 
 const CONSTRUCTOR_NAMES = new Set(["__init__", "__new__", "constructor"]);

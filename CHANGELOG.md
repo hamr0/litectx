@@ -19,6 +19,7 @@ All notable changes to this project are documented here, following
 
 ### Fixed
 
+- `impact()`: a use on the same line as the definition (`const size = (p) => p.length; export const total = size([1]);`, or a module constant) was taken for the definition itself and read as 0 refs, low. Only the definition's own span and its doc comment are left out now, to the column, **so some symbols read higher**.
 - Pre-edit hook: the HIGH IMPACT line no longer says "review the callers above before editing": Claude reads it after the edit has run.
 - Pre-edit hook: a corrupt or unreadable `.litectx/index.db` crashed it (exit 1, stack trace); it now says the check failed and why.
 - `litectx ui`: "already added as …" no longer reappears as a search error after the sources panel is closed.
