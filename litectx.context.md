@@ -601,7 +601,7 @@ await kb.ingest(policyPdf, { filename: "refund-policy.pdf" }); // publish to the
 The **impact** view (§7): *if I change this symbol, what's the blast radius and how risky?*
 **Computed on demand, not persisted** — callees by a tree-sitter walk of the symbol's body,
 callers by an `rg -w` sweep confirmed with tree-sitter. No LSP, ever. Returns `null` when the
-symbol isn't defined in the index (impact answers for *your* symbols; see *What counts as a
+symbol isn't defined in the index or in a file changed or added since (impact answers for *your* symbols; see *What counts as a
 definition* below). A member call inside a same-named bound function (`const save = () => api.save()`)
 is still counted. Async (it shells `rg`).
 **Throws `RipgrepMissingError` (`.code = "RIPGREP_MISSING"`, exported) when `rg` is not on `PATH`** —
@@ -628,7 +628,7 @@ Impact = {
   codeMentions: number, // mentions minus comments, docstrings, string text and prose files (the safety floor)
   risk: "low" | "medium" | "high",   // bucket on refCount: ≤2 / 3–10 / 11+
   complexity: number,   // cyclomatic-ish decision-point count (max over defs)
-  callers: { path: string, line: number, symbol: string | null, alias?: string }[],  // confirmed call sites (incl. bare `@decorator` applications; `alias` set when reached via a renamed barrel re-export)
+  callers: { path: string, line: number, symbol: string | null, alias?: string }[],  // confirmed call sites (incl. bare `@decorator` applications; `alias` set when reached under another name)
   importedBy: string[], // repo-relative files that import it (called or not; see below); never the def file; sorted
   callees: string[],    // intra-repo names this symbol calls (externals dropped)
   hedges: string[],     // §7.2 safety caveats — see below
@@ -674,12 +674,23 @@ dangerous (a false "isolated → safe" breaks hidden consumers). So:
 - **A file that fails to parse is named.** If tree-sitter cannot parse a candidate file during the
   confirm pass, one hedge lists it (`1 file(s) couldn't be parsed (a.js) — their mentions are counted
   but calls not confirmed`). Those mentions all stay counted.
-- **Renamed barrel / path-alias re-exports are resolved** (slice 5b). A symbol reached only as a
-  renamed re-export — `export { default as Panel } from "./impl"`, imported via a tsconfig `paths`
-  alias and called as `Panel()` — is invisible to a name-only sweep; `impact()` follows the barrel
-  and tsconfig `paths` to find the real callers (tagged with `caller.alias`) and a hedge naming the
-  alias, so it no longer reads as a false isolation. Single-hop barrels and JS/TS only — multi-hop
-  barrel chains and Python `from x import y as z` re-export barrels are not yet followed.
+- **Calls under another name are followed** (slice 5b). Counted as confirmed callers, tagged with
+  `caller.alias` and explained by a hedge:
+  - a renamed import: `import { f as g }`, `from m import f as g`, `const { f: g } = require()`
+    (whatever `m` resolves to; over-count is the safe direction), including inside a same-named wrapper;
+  - a default import, or a whole `require()`, of the default export under any name;
+  - an export-side rename: `export { f as g }`, `export default f`, `module.exports = f`,
+    `export { f as g } from "./impl"` (barrels, also chained and via `export *`), a Python
+    `from .impl import f as public` in a package `__init__`, and `ns.g()` on the module object.
+    These need the consumer's specifier to resolve to the file (relative, tsconfig `paths`, or a
+    Python module path), so an unrelated `default` or same-named export is not miscredited.
+
+  Only direct calls of the new name are confirmed (a renamed binding passed as a callback is not), and
+  bare workspace-package specifiers do not resolve for the export-side cases.
+- **A stale index does not drop callers.** Files changed since the last `index()` are re-chunked in
+  memory (nothing is written) so definition line ranges match the disk, and a new function is found; a
+  hedge says `index is stale for <file> — definitions read from disk; run index`. A name with no indexed
+  definition is also looked for in files written since the last index.
   While a cold build is running or was cut short (Ctrl+C / crash), `hedges[0]` says the index is
   incomplete and caller counts may be under-counted — run `index()` to finish it.
 
