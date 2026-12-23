@@ -207,7 +207,7 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   const hedges = [];
   if (stale.length) hedges.push(`index is stale for ${stale.join(", ")} — definitions read from disk; run index`);
   // indexing never takes an untracked file, so "run index" alone would leave this standing
-  if (untracked.length) hedges.push(`not tracked by git: ${untracked.join(", ")} — definitions read from disk; git add, then run index`);
+  if (untracked.length) hedges.push(`not tracked by git: ${untracked.join(", ")} — definitions read from disk; only git-tracked files are indexed (new file: git add, then run index; ignored files, submodules and nested repos stay unindexed)`);
   const otherDefs = allDefs.filter((d) => !defs.includes(d));
   if (otherDefs.length) {
     const paths = [...new Set(otherDefs.map((d) => d.path))].join(", ");

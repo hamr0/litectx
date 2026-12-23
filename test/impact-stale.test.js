@@ -90,7 +90,7 @@ test("an untracked definition gets the fix that works (git add), a tracked stale
     let r = await ctx.impact("foo");
     assert.deepEqual(stale(r), ["index is stale for a.js — definitions read from disk; run index"]);
     const untracked = (res) => res.hedges.filter((h) => h.startsWith("not tracked by git"));
-    assert.deepEqual(untracked(r), ["not tracked by git: [scratch].js — definitions read from disk; git add, then run index"]);
+    assert.deepEqual(untracked(r), ["not tracked by git: [scratch].js — definitions read from disk; only git-tracked files are indexed (new file: git add, then run index; ignored files, submodules and nested repos stay unindexed)"]);
     // following the hedges clears them
     git("add", "-A");
     r = await ctx.impact("foo");

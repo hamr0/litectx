@@ -704,8 +704,8 @@ dangerous (a false "isolated → safe" breaks hidden consumers). So:
 - **A stale index does not drop callers.** Files changed since the last `index()` are re-chunked in
   memory (nothing is written) so definition line ranges match the disk, and a new function is found; a
   hedge says `index is stale for <file> — definitions read from disk; run index` (for a file git does
-  not track, which indexing never takes: `not tracked by git: <file> — definitions read from disk; git add,
-  then run index`). Files not in the index
+  not track, which indexing never takes: `not tracked by git: <file> — definitions read from disk;
+  only git-tracked files are indexed (new file: git add, then run index; ignored files, submodules and nested repos stay unindexed)`). Files not in the index
   (written since, or untracked) that mention the name are searched too, also when it is already defined
   elsewhere, so a second definition is not missed.
   While a cold build is running or was cut short (Ctrl+C / crash), `hedges[0]` says the index is
