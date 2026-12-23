@@ -1063,6 +1063,30 @@ test("status: with and without an index, and it writes nothing", () => {
   assert.match(wired, /pre-edit impact hook \(PreToolUse:Edit\|MultiEdit\|Write\): yes/);
 });
 
+test("status: the pre-edit hook counts as wired only when its matcher covers Edit, MultiEdit and Write", () => {
+  const sb = sandbox();
+  fakeClaude(sb);
+  const repo = tinyRepo(join(sb.dir, "repo"));
+  assert.equal(cli(sb, ["setup", "--dev"]).code, 0);
+  const s = readSettings(sb);
+  const line = /pre-edit impact hook \(PreToolUse:Edit\|MultiEdit\|Write\): (.*)/;
+  const statusWith = (/** @type {string | undefined} */ matcher) => {
+    s.hooks.PreToolUse[0].matcher = matcher;
+    writeFileSync(settingsFile(sb), JSON.stringify(s));
+    const { out } = cli(sb, ["status", repo]);
+    return { pre: line.exec(out)?.[1], hint: /run .*litectx setup.* to wire them/.test(out) };
+  };
+  for (const m of ["Edit|MultiEdit|Write", "Write|Edit|MultiEdit|Bash", "Edit, MultiEdit, Write", "*", "", undefined, ".*", "^(Edit|MultiEdit|Write)$", "Edit.*|Write"]) {
+    assert.deepEqual(statusWith(m), { pre: "yes", hint: false }, `matcher ${m}`);
+  }
+  assert.deepEqual(statusWith("Edit"), { pre: "no — wired, but its matcher does not cover MultiEdit, Write", hint: true });
+  assert.deepEqual(statusWith("Edit|Write"), { pre: "no — wired, but its matcher does not cover MultiEdit", hint: true });
+  assert.deepEqual(statusWith("Bash("), { pre: "no — wired, but its matcher does not cover Edit, MultiEdit, Write", hint: true });
+  statusWith("Edit");
+  assert.equal(cli(sb, ["setup", "--dev"]).code, 0);
+  assert.match(cli(sb, ["status", repo]).out, /PreToolUse:Edit\|MultiEdit\|Write\): yes/, "setup upgrades the old matcher");
+});
+
 test("status: a folder of repos reports its repo count", () => {
   const sb = sandbox();
   const folder = join(sb.dir, "many");
