@@ -138,23 +138,17 @@ ctx.close();
 if (!found.length && !unchecked.length) bail();
 found.sort((a, b) => b.refCount - a.refCount);
 
+const list = (names) => names.slice(0, 8).join(", ") + (names.length > 8 ? `, +${names.length - 8} more` : "");
 const describe = (r) => {
   let msg = `litectx impact — '${r.symbol}' risk:${r.risk.toUpperCase()} · ${r.refCount} refs (confirmed ${r.confirmed} / code ${r.codeMentions} / mentions ${r.mentions}) · complexity ${r.complexity}`;
-  if (r.importedBy.length) msg += `\nimported-by: ${r.importedBy.slice(0, 8).join(", ")}${r.importedBy.length > 8 ? `, +${r.importedBy.length - 8} more` : ""}`;
-  if (r.callers.length) {
-    const shown = r.callers
-      .slice(0, 8)
-      .map((c) => `${c.path}:${c.line + 1}${c.symbol ? ` (${c.symbol})` : ""}`)
-      .join(", ");
-    msg += `\ncalled-by: ${shown}${r.callers.length > 8 ? `, +${r.callers.length - 8} more` : ""}`;
-  }
+  if (r.importedBy.length) msg += `\nimported-by: ${list(r.importedBy)}`;
+  if (r.callers.length) msg += `\ncalled-by: ${list(r.callers.map((c) => `${c.path}:${c.line + 1}${c.symbol ? ` (${c.symbol})` : ""}`))}`;
   if (r.risk === "high") msg += `\n⚠️ HIGH IMPACT — review the callers above before editing.`;
   for (const h of r.hedges) msg += `\n⚠ ${h}`;
   return msg;
 };
 
 const sections = found.slice(0, MAX_SYMBOLS).map(describe);
-const list = (names) => names.slice(0, 8).join(", ") + (names.length > 8 ? `, +${names.length - 8} more` : "");
 // checked, with something to show, but ranked past what is shown
 const rest = found.slice(MAX_SYMBOLS).filter((r) => r.refCount > 0 || r.mentions > 0);
 if (rest.length) {
