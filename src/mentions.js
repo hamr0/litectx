@@ -97,6 +97,19 @@ function inJsDocType(comment, i) {
   return false;
 }
 
+// Is the string at `at` a Python forward-reference annotation naming the symbol (`"list[Foo]"`,
+// `"Foo | None"`)? The whole content must read as a type expression (names, `.`, `[ ] , |`, quoted
+// literals; no two words split by a space alone) with a bracket or pipe, and the name must sit next
+// to `[ ] , |`. Prose with a comma or a space stays noise.
+function inTypeString(inner, name, body, at) {
+  if (!/^[\p{ID_Continue}\s.[\],|'"]+$/u.test(inner) || !/[[|]/.test(inner) || /\p{ID_Continue}\s+\p{ID_Continue}/u.test(inner)) return false;
+  let i = at - 1;
+  while (body[i] === " ") i--;
+  let j = at + name.length;
+  while (body[j] === " ") j++;
+  return /[[\],|]/.test(body[i] ?? "") || /[[\],|]/.test(body[j] ?? "");
+}
+
 /**
  * Classify one unconfirmed mention.
  * @param {any} n       tree-sitter node covering the matched name
@@ -123,7 +136,8 @@ export function classifyMention(n, name, fmt, body, at) {
     // call (`onclick="save()"`): that is a reference renaming breaks. Prose (space before it) is not.
     // the specifier of an import / require names a FILE (`from "./Card"`), which renaming a symbol leaves alone
     if (inner !== name && isSpecifier(strNode)) return "string_text";
-    return inner === name || /[.:/#]/.test(body[at - 1] ?? "") || body[at + name.length] === "(" ? "string_key" : "string_text";
+    if (inner === name || /[.:/#]/.test(body[at - 1] ?? "") || body[at + name.length] === "(") return "string_key";
+    return fmt === "py" && inTypeString(inner, name, body, at) ? "string_key" : "string_text";
   }
   if (TEXT_LEAF.has(n.type)) return "string_text"; // regex literal / template fragment: text, not a use
   if (n.text !== name) return "other";

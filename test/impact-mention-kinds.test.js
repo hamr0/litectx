@@ -251,3 +251,26 @@ test("a name in a JSDoc {type} expression is a type reference; JSDoc prose stays
     assert.deepEqual(r.kinds, { type_ref: 3, comment: positions.length - 3 });
   }
 });
+
+test("a Python forward-ref annotation string counts; prose with commas or brackets does not", async () => {
+  const r = await impactOf(
+    {
+      "lib.py": ["class Foo:", "    pass"],
+      "use.py": [
+        'def a(x: "list[Foo]") -> "Foo": ...',
+        'def b(x: "Optional[Foo]"): ...',
+        'def c(x: "Foo | None"): ...',
+        'def d(x: "dict[str, Foo]"): ...',
+        'def e(x: "Tuple[Foo, ...]"): ...',
+        'log("Hello, Foo")',
+        'log("[server] Foo started")',
+        'log("use Foo | grep")',
+      ],
+    },
+    "Foo"
+  );
+  assert.ok(r);
+  assert.equal(r.mentions, 9, "8 lines, `a` naming it twice");
+  assert.equal(r.codeMentions, 6, "the six annotations; the three log lines are prose");
+  assert.equal(r.risk, "medium");
+});
