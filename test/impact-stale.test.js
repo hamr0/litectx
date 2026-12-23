@@ -3,6 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -72,4 +73,34 @@ test("a def in a file written since indexing is found even when the name is alre
     const picked = await ctx.impact("foo", { file: "new.js" });
     assert.deepEqual(picked?.defs, [{ path: "new.js", startLine: 0, endLine: 2 }]);
   });
+});
+
+test("an untracked definition gets the fix that works (git add), a tracked stale one still says run index", async () => {
+  const root = mkdtempSync(join(tmpdir(), "litectx-untracked-"));
+  const w = (p, lines) => writeFileSync(join(root, p), lines.join("\n") + "\n");
+  const git = (...args) => execFileSync("git", ["-C", root, ...args]);
+  git("init", "-q");
+  w("a.js", A);
+  git("add", "-A");
+  const ctx = new LiteCtx({ root, include: [".js"], dbPath: ":memory:" });
+  try {
+    await ctx.index();
+    w("[scratch].js", ["function foo() {}"]);
+    w("a.js", ["// moved", ...A]);
+    let r = await ctx.impact("foo");
+    assert.deepEqual(stale(r), ["index is stale for a.js — definitions read from disk; run index"]);
+    const untracked = (res) => res.hedges.filter((h) => h.startsWith("not tracked by git"));
+    assert.deepEqual(untracked(r), ["not tracked by git: [scratch].js — definitions read from disk; git add, then run index"]);
+    // following the hedges clears them
+    git("add", "-A");
+    r = await ctx.impact("foo");
+    assert.match(stale(r)[0], /\[scratch\]\.js, a\.js/);
+    assert.deepEqual(untracked(r), []);
+    await ctx.index();
+    r = await ctx.impact("foo");
+    assert.deepEqual([...stale(r), ...untracked(r)], []);
+  } finally {
+    ctx.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

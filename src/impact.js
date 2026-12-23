@@ -150,7 +150,7 @@ export function riskBucket(n) {
  */
 export async function computeImpact(store, root, include, symbol, opts = {}) {
   const truncatedBefore = truncations;
-  const { defs: allDefs, stale } = await currentDefs(store, root, include, symbol);
+  const { defs: allDefs, stale, untracked } = await currentDefs(store, root, include, symbol);
   // tolerate an absolute or ./-prefixed path; defs are stored repo-relative
   const file = opts.file ? normalize(isAbsolute(opts.file) ? relative(root, opts.file) : opts.file) : null;
   let defs = file ? allDefs.filter((d) => d.path === file) : allDefs;
@@ -206,6 +206,8 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   const callers = [];
   const hedges = [];
   if (stale.length) hedges.push(`index is stale for ${stale.join(", ")} — definitions read from disk; run index`);
+  // indexing never takes an untracked file, so "run index" alone would leave this standing
+  if (untracked.length) hedges.push(`not tracked by git: ${untracked.join(", ")} — definitions read from disk; git add, then run index`);
   const otherDefs = allDefs.filter((d) => !defs.includes(d));
   if (otherDefs.length) {
     const paths = [...new Set(otherDefs.map((d) => d.path))].join(", ");
@@ -391,8 +393,9 @@ async function constructedClasses(root, symbol, defs) {
  * @param {string} root
  * @param {string[]} include
  * @param {string} symbol
- * @returns {Promise<{ defs: ReturnType<import("./store.js").Store["symbolDefs"]>, stale: string[] }>}
- *   `stale`: the files whose definitions were replaced or dropped
+ * @returns {Promise<{ defs: ReturnType<import("./store.js").Store["symbolDefs"]>, stale: string[], untracked: string[] }>}
+ *   `stale`: the files whose definitions were replaced or dropped and an index pass would pick up;
+ *   `untracked`: those git does not track, which no index pass takes
  */
 async function currentDefs(store, root, include, symbol) {
   let defs = store.symbolDefs(symbol).filter((d) => fmtOf(d.path)); // a markdown heading is not a definition
@@ -430,7 +433,26 @@ async function currentDefs(store, root, include, symbol) {
     }
   }
   defs.sort((a, b) => (a.path === b.path ? a.start_line - b.start_line : a.path < b.path ? -1 : 1));
-  return { defs, stale: [...stale].sort() };
+  const untracked = untrackedAmong(root, [...stale].filter((p) => !indexed.has(p)));
+  return { defs, stale: [...stale].filter((p) => !untracked.includes(p)).sort(), untracked: untracked.sort() };
+}
+
+/**
+ * Which of `paths` git does not track. Empty when there is nothing to ask about (no git call) or `root` is
+ * not in a git work tree (indexing walks it, so every file there can be indexed).
+ * @param {string} root
+ * @param {string[]} paths  root-relative
+ * @returns {string[]}
+ */
+function untrackedAmong(root, paths) {
+  if (!paths.length) return [];
+  try {
+    const out = execFileSync("git", ["-c", "core.fsmonitor=false", "--literal-pathspecs", "-C", root, "ls-files", "-z", "--", ...paths], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    const tracked = new Set(out.split("\0"));
+    return paths.filter((p) => !tracked.has(p));
+  } catch {
+    return [];
+  }
 }
 
 /**
