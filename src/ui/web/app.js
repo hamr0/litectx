@@ -237,7 +237,7 @@
   function renderFilters() {
     var k = $("filters");
     // the 10 s idle tick must not replace chips that would come out the same: keyboard focus would be lost
-    var sig = JSON.stringify([s.kinds, s.demote, s.repos, s.ext, s.folder, s.facets.exts, s.facets.folders.slice(0, 6)]);
+    var sig = JSON.stringify([s.kinds, s.demote, s.repos, s.ext, s.folder, s.facets.exts, s.facets.folders]);
     if (sig === filterSig && k.firstChild) return;
     filterSig = sig;
     // status ticks and search replies rebuild this line; the repo box is kept (value, caret, list) so typing in it is never cut off
