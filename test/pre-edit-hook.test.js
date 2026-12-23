@@ -158,6 +158,16 @@ test("Edit / Write in a local arrow helper also reports the enclosing function, 
   });
 });
 
+test("a HIGH symbol's warning does not ask for a review before the edit (Claude reads it after the edit ran)", async () => {
+  const use = ['import { alpha } from "./lib.js";', ...Array(12).fill("alpha();")];
+  await withFiles({ "lib.js": LIB, "use.js": use }, async (root) => {
+    const out = run(root, { tool_name: "Edit", tool_input: { file_path: join(root, "lib.js"), old_string: "return 1;", new_string: "return 9;" } });
+    assert.match(out.additionalContext, /'alpha' risk:HIGH/);
+    assert.match(out.additionalContext, /HIGH IMPACT — this edit may affect the callers above; review them\./);
+    assert.doesNotMatch(out.additionalContext, /before editing/);
+  });
+});
+
 test("symbols past the sweep cap are named as not checked, never silently dropped (Write and MultiEdit)", async () => {
   const names = Array.from({ length: 10 }, (_, i) => `fn${i}`);
   const lib = names.flatMap((n, i) => [`export function ${n}() {`, `  return ${i};`, "}"]);

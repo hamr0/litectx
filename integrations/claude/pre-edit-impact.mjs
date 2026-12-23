@@ -152,7 +152,7 @@ const describe = (r) => {
   let msg = `litectx impact — '${r.symbol}' risk:${r.risk.toUpperCase()} · ${r.refCount} refs (confirmed ${r.confirmed} / code ${r.codeMentions} / mentions ${r.mentions}) · complexity ${r.complexity}`;
   if (r.importedBy.length) msg += `\nimported-by: ${list(r.importedBy)}`;
   if (r.callers.length) msg += `\ncalled-by: ${list(r.callers.map((c) => `${c.path}:${c.line + 1}${c.symbol ? ` (${c.symbol})` : ""}`))}`;
-  if (r.risk === "high") msg += `\n⚠️ HIGH IMPACT — review the callers above before editing.`;
+  if (r.risk === "high") msg += `\n⚠️ HIGH IMPACT — this edit may affect the callers above; review them.`;
   for (const h of r.hedges) msg += `\n⚠ ${h}`;
   return msg;
 };

@@ -15,6 +15,7 @@ All notable changes to this project are documented here, following
 
 ### Fixed
 
+- Pre-edit hook: the HIGH IMPACT line no longer says "review the callers above before editing": Claude reads it after the edit has run.
 - Pre-edit hook: a corrupt or unreadable `.litectx/index.db` crashed it (exit 1, stack trace); it now says the check failed and why.
 - `litectx ui`: "already added as …" no longer reappears as a search error after the sources panel is closed.
 - `litectx ui`: the idle status check no longer rebuilds an unchanged filter line, so a chip keeps keyboard focus.
