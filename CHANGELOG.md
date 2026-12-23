@@ -13,6 +13,13 @@ All notable changes to this project are documented here, following
 
 ### Fixed
 
+- `impact()`: JS/TS generator functions (`function*`, `async function*`, generator expressions) read "not defined"; they are definitions and chunks now. **The upgrade triggers one full re-index.**
+- `impact()`: a call inside a callback lost the name of the enclosing function in `called-by`.
+- `impact()`: a name in a JSDoc `{type}` expression was discounted as a comment; it is a type reference and counts, **so some symbols read higher**.
+- `impact()`: markdown headings were listed as definitions (and callees).
+- `impact()`: `super.name()` / `super().name()` inside a same-named method was dropped as recursion.
+- `impact()`: the CLI caps `imported-by` like `called-by`; import/export lines are worded apart from unconfirmed calls; a UTF-8 BOM no longer misreads line 1; a sweep cut off by the output buffer is hedged instead of silent; outside git, `node_modules` is not swept.
+- `.mts`, `.cts` and `.pyi` files were neither indexed nor searched for callers.
 - `impact()` returned "not defined" (and the pre-edit hook stayed silent) for functions bound to a name (`const f = () => {}`, class-field arrows, `exports.f = function`), TS `enum` and `abstract class`, and module-level constants. All are definitions now; constants are looked up on demand. Because such a definition's own declaration line is no longer counted as a mention, and same-name locals now count as definitions, `refCount` can read lower for a name that also has one. Recall ranking and chunk pointers are unchanged. **The upgrade triggers one full re-index.**
 - `impact()` missed callers in hidden directories (`.github/scripts/`) and in tracked files that `.gitignore` matches: the sweep now covers every indexed file.
 - `impact()`: `importedBy` missed namespace, module-object (`const m = require()`), default and renamed importers; it now also reads the persisted import graph.

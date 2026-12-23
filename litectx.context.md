@@ -146,7 +146,7 @@ Passed to `new LiteCtx(config)`. Only `root` is required.
 | Option | Type | Default | What it does |
 |---|---|---|---|
 | `root` | `string` | — (required) | Repository root to index. Throws if omitted. |
-| `include` | `string[]` | `[".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".py", ".md"]` | File extensions to index. Routing is by **extension only** — content is never sniffed. |
+| `include` | `string[]` | `[".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx", ".py", ".pyi", ".md"]` | File extensions to index. Routing is by **extension only** — content is never sniffed. |
 | `pathspecs` | `string[]` | unset | Optional git pathspecs to scope the index, e.g. `["app/**/*.js"]`. Applied via `git ls-files`. |
 | `childRepos` | `boolean` | `false` | `root` is a **folder of git repos**, not a repo itself: `index()` reads the tracked files (`git ls-files`) of every repo **one level down**, paths prefixed `<repo>/` (e.g. `rwxmap/README.md`). Untracked files, loose files at `root`, non-repo directories and repos nested deeper are never read. A pathspec whose first segment is a repo name scopes to that repo (`rwxmap/src`); any other pathspec applies to every repo. Git grounding follows the prefix. A leading `./` on a pathspec is ignored; routing looks only at the first `/` segment, so `:`-magic pathspecs (`:(glob)…`, `:!x`) are not parsed and go to every repo verbatim, and a spec whose first segment equals a repo name is routed to that repo only. **Not treated as repos:** hidden-named folders (`.dotfiles`), folders named like a noise dir (`node_modules`, `dist`, `build`, `coverage`, `.venv`, `__pycache__`, `.litectx`) and symlinked directories (a symlink to a repo would index it twice) — rename the folder to index it. A repo whose `git ls-files` fails (corrupt index, broken `.git`) is listed in `IndexResult.skipped` (`{repo, error}`), its previously indexed files are **kept** (never reported `removed`), and that pass does not stamp the index. In this mode `impact()` runs ripgrep over the whole `root`, so it also sweeps untracked data (over-count — the safe direction), and tsconfig path aliases are read only from `<root>/tsconfig.json`, so per-repo aliases are not seen. The default `dbPath` is still `<root>/.litectx/index.db`. Git is run with `-c core.fsmonitor=false`, so a repo's own `.git/config` cannot make indexing execute a program. |
 | `dbPath` | `string` | `<root>/.litectx/index.db` | SQLite file path. Use `":memory:"` for an ephemeral in-process index. The file and its parent dir are created on the **first write** (`index()`, `remember()`, `ingest()`, `stash()`), not by `new LiteCtx`: until then every read answers as an empty store (`recall` → `[]`, `get` → `null`, `count` → `0`) and creates nothing, and a connection opened earlier picks the file up once someone else creates it. |
@@ -611,6 +611,8 @@ use `rg` and are unaffected.
 
 The sweep covers every indexed file: hidden directories (`.github/scripts/`) and tracked files that
 `.gitignore` matches (`git add -f`) included; untracked ignored files (`node_modules`, build output) are not.
+Outside a git repo `node_modules` is skipped too. If the sweep's output is too large to hold, `impact()`
+still answers from what it got and adds a `caller sweep output was truncated` hedge (counts are a floor).
 
 **`opts.file`** (repo-relative path; CLI `--file <path>`, MCP `file`) picks ONE definition when several
 share the name: `defs`, `callees` and `complexity` then describe only the def in that file (`null` if
@@ -638,7 +640,7 @@ Impact = {
 **The safety model (§7.2) is the whole point.** Over-count is safe (over-cautious); under-count is
 dangerous (a false "isolated → safe" breaks hidden consumers). So:
 - `refCount` is `max(confirmed, codeMentions)` — the **looser** signal wins, never the smaller one.
-  **Risk counts code only.** Comments, docstrings, plain string text, and mentions in prose files
+  **Risk counts code only.** Comments (bar JSDoc types, below), docstrings, plain string text, and mentions in prose files
   (`.md`, `.markdown`, `.rst`, `.txt`) are reported in `mentions` but not counted. Inside a string, the
   name counts when the whole literal is the name (`x["name"]`, event names), when it is joined into a
   path (`mock.patch("pkg.mod.name")`, `"pkg.mod:name"`, `"#name"`) or written as a call
@@ -655,9 +657,12 @@ dangerous (a false "isolated → safe" breaks hidden consumers). So:
   and an exported/public name is flagged for invisible external consumers. A clean isolation verdict
   is never returned; it's always a hedged *review candidate*.
 - **Unconfirmed mentions say what they are.** When code mentions are counted but not confirmed as calls,
-  one hedge breaks them down by syntax kind — e.g. `12 mention(s) couldn't be confirmed as calls:
-  5 passed as a value, 4 import, 3 string key — counted, not dropped (§7.2) (not counted: 40 in
-  comments/strings, 8 in docs (.md))`. It also fires when other callers *were* confirmed (so a risk
+  one hedge breaks them down by syntax kind — e.g. `8 mention(s) couldn't be confirmed as calls:
+  5 passed as a value, 3 string key — counted, not dropped (§7.2); plus 4 import/export mention(s), also
+  counted (not counted: 40 in comments/strings, 8 in docs (.md))`. When import / export lines are the only
+  ones, it reads `4 import/export mention(s), not calls — counted in the risk`. A name inside a JSDoc
+  `{…}` type (`@param {Store}`, `{import("./x.js").Foo}`) is a `type reference` and counted; JSDoc prose
+  and `{@link …}` stay comments. It also fires when other callers *were* confirmed (so a risk
   bucket raised by callbacks, imports or string keys is explainable), but stays quiet when the only
   extras are comments/strings/docs. CommonJS `module.exports = { a }` / `exports.a = a` lines and
   `export default a` count as `export`. JS/TS `new Foo()` counts as a confirmed call of `Foo` (like
@@ -687,6 +692,11 @@ dangerous (a false "isolated → safe" breaks hidden consumers). So:
 
   Only direct calls of the new name are confirmed (a renamed binding passed as a callback is not), and
   bare workspace-package specifiers do not resolve for the export-side cases.
+- **A call through `super` counts.** `super.hook()` / Python `super().hook()` inside another `hook` is a
+  caller; plain self-recursion is not. Delegation through another receiver (`self.base.hook()`) inside a
+  same-named def is not counted.
+- **Callers inside callbacks** are attributed to the nearest named function around them.
+- **Markdown headings are not definitions.** A section titled like a symbol never appears under `defs`.
 - **A stale index does not drop callers.** Files changed since the last `index()` are re-chunked in
   memory (nothing is written) so definition line ranges match the disk, and a new function is found; a
   hedge says `index is stale for <file> — definitions read from disk; run index`. A name with no indexed
@@ -1509,7 +1519,7 @@ Indexing now also splits each file into **symbol/section chunks** with line
 ranges, stored in a `nodes` table:
 
 - **Code** (TS, JS, Python) → one chunk per function / method / class (plus TS
-  interface / type / enum / abstract class), and a
+  generator function and interface / type / enum / abstract class), and a
   "preamble" chunk for top-level lines (imports, module constants/docstring).
   Parsing uses **tree-sitter** (vendored WebAssembly grammars). Over-counting
   (e.g. nested arrows) is acceptable by design — the eventual output is a risk
@@ -1711,6 +1721,6 @@ synchronously against the file except parsing, which uses an async WASM runtime.
 - **Dependencies (shipped):** `better-sqlite3` (native SQLite) and
   `web-tree-sitter` (WASM parser runtime, pinned). The 4 grammars (Python, JS, TS, TSX)
   are **vendored** in the package (~5.9 MB unpacked) — no extra grammar download.
-- **Indexed languages (v1):** TS/TSX (`.ts` `.tsx`), JS/JSX (`.js` `.mjs` `.cjs` `.jsx`), Python (`.py`) as code, plus Markdown (`.md`) as docs. Adding a
+- **Indexed languages (v1):** TS/TSX (`.ts` `.tsx` `.mts` `.cts`), JS/JSX (`.js` `.mjs` `.cjs` `.jsx`), Python (`.py` `.pyi`) as code, plus Markdown (`.md`) as docs. Adding a
   language is tree-sitter queries + edge config, not a core change.
 - **One index = one SQLite file.** Rebuildable from source at any time.
