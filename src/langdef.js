@@ -65,7 +65,7 @@ export function isJsTs(format) {
 }
 
 // extension → format key. md has no grammar (handled by the section chunker). Routing only.
-const EXT_FORMAT = { ".py": "py", ".js": "js", ".mjs": "js", ".cjs": "js", ".jsx": "js", ".ts": "ts", ".tsx": "tsx" };
+const EXT_FORMAT = { ".py": "py", ".pyi": "py", ".js": "js", ".mjs": "js", ".cjs": "js", ".jsx": "js", ".ts": "ts", ".mts": "ts", ".cts": "ts", ".tsx": "tsx" };
 
 /**
  * Language def for a file extension, or null when no tree-sitter grammar applies (md, or an

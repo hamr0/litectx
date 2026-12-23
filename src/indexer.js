@@ -44,17 +44,20 @@ export function indexStamp() {
 }
 
 /** File extensions indexed when the config gives no `include`. */
-export const DEFAULT_INCLUDE = [".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".py", ".md"];
+export const DEFAULT_INCLUDE = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx", ".py", ".pyi", ".md"];
 
 // extension → format tag (and, via the tag, kind). Routing is by extension only (§6).
 const FORMAT = {
   ".ts": "ts",
   ".tsx": "tsx",
+  ".mts": "ts",
+  ".cts": "ts",
   ".js": "js",
   ".mjs": "js",
   ".cjs": "js",
   ".jsx": "js",
   ".py": "py",
+  ".pyi": "py",
   ".md": "md",
 };
 

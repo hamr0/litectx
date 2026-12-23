@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 
 // Extension + index resolutions tried when matching a specifier to a known file, TS-first.
-const JS_EXTS = ["", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx"];
+const JS_EXTS = ["", ".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx"];
 const JS_INDEX = ["/index.ts", "/index.tsx", "/index.js", "/index.mjs", "/index.cjs", "/index.jsx"];
 
 /**

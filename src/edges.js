@@ -78,7 +78,7 @@ function resolvePyRel(fromPath, spec, has) {
 
 // relative JS/TS specifier "./x" / "../y" → file, trying the usual extension + index resolutions.
 // Bare specifiers ("react") are external → no edge.
-const JS_EXTS = ["", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"];
+const JS_EXTS = ["", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts"];
 const JS_INDEX = ["/index.js", "/index.mjs", "/index.cjs", "/index.jsx", "/index.ts", "/index.tsx"];
 function resolveJs(fromPath, spec, has) {
   if (!spec.startsWith(".")) return []; // external package

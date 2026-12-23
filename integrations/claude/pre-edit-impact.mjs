@@ -20,7 +20,7 @@ import { dirname, join, relative } from "node:path";
 import { chunkFile } from "../../src/chunker.js";
 import { LiteCtx } from "../../src/index.js";
 
-const CODE_EXT = /\.(py|js|ts|jsx|tsx|mjs|cjs)$/; // litectx v1 languages (python + js/ts family)
+const CODE_EXT = /\.(py|pyi|js|ts|jsx|tsx|mjs|cjs|mts|cts)$/; // litectx v1 languages (python + js/ts family)
 // The enclosing symbol comes from the indexer's own chunker, run on the file as it is NOW: line ranges
 // stored in the index go stale with the first edit of a session, and nothing re-indexes between edits.
 const CTOR = new Set(["__init__", "constructor"]); // callers name the class, never these
