@@ -149,7 +149,7 @@ walk of the symbol's body; callers come from `rg -w` (ripgrep, whole-word) confi
 (`src/impact.js:106-110`), using the larger of confirmed calls and code mentions (comments, docstrings, string
 text and docs files are not counted). A missing `rg` throws
 instead of reporting "0 callers" (`src/impact.js:34`, `src/impact.js:74`). Only **import** edges are persisted
-(`src/store.js:797`); call relationships are never stored.
+(`src/store.js:907`); call relationships are never stored.
 
 ### 2.3 Episodic memory (episodes)
 
@@ -500,7 +500,7 @@ flowchart TD
 2. Callees: walk each definition body and keep names that are indexed symbols (`src/impact.js:175-184`).
 3. Callers: `rg -F -w --json` for the name (`src/impact.js:188`), minus hits inside the definition itself
    (`src/impact.js:194`), then tree-sitter confirms real call sites in up to 300 files (`src/impact.js:99,233-266`).
-   Callers under another name (renamed import, re-export alias) are checked separately (`src/impact.js:277,617`).
+   Callers under another name (renamed import, re-export alias) are checked separately (`src/impact.js:279,639`).
 4. `refCount` is the larger of confirmed calls and code mentions (rg hits minus comments, docstrings, string text and docs files); the bucket comes from that.
    Over-counting is deliberate: a false "isolated" is the one dangerous answer.
 5. Zero references produces a hedge saying "review candidate, not a confirmed isolation" (`src/impact.js:318-329`).

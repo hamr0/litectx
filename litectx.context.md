@@ -645,6 +645,7 @@ dangerous (a false "isolated → safe" breaks hidden consumers). So:
   name counts when the whole literal is the name (`x["name"]`, event names), when it is joined into a
   path (`mock.patch("pkg.mod.name")`, `"pkg.mod:name"`, `"#name"`) or written as a call
   (`onclick="name()"`); in prose, and in a static `import` / `export … from` file specifier, it does not.
+  A Python forward-reference annotation that names it (`"list[Foo]"`, `"Foo | None"`) counts too.
   An inline `require()` / `import()` specifier counts, as an import (`app.use(require("./auth"))`), unless the
   same assignment already writes the name on its left side (`const auth = require("./auth")`,
   `const { auth } = …`, `const { auth: a } = …`, `auth = …`: the line counts once). A specifier that only
@@ -700,6 +701,9 @@ dangerous (a false "isolated → safe" breaks hidden consumers). So:
   inside `run`, `super().hook()` inside `hook` are callers. Self-recursion (`x()`, `this.x()`, `self.x()`) is
   not. Any other receiver counts, so some tree recursion (`n.next.walk()`) is over-counted.
 - **Callers inside callbacks** are attributed to the nearest named function around them.
+- **A constructor is called through its class.** For `__init__`, `__new__` or `constructor` of a class, a
+  hedge says to run impact on the class and names it (and replaces the review-candidate hedge when nothing
+  else refers to it).
 - **Markdown headings are not definitions.** A section titled like a symbol never appears under `defs`.
 - **A stale index does not drop callers.** Files changed since the last `index()` are re-chunked in
   memory (nothing is written) so definition line ranges match the disk, and a new function is found; a
@@ -1525,8 +1529,8 @@ library's job, not a surface re-export.
 Indexing now also splits each file into **symbol/section chunks** with line
 ranges, stored in a `nodes` table:
 
-- **Code** (TS, JS, Python) → one chunk per function / method / class (plus TS
-  generator function and interface / type / enum / abstract class), and a
+- **Code** (TS, JS, Python) → one chunk per function / method / class (generator
+  functions included, plus TS interface / type / enum / abstract class), and a
   "preamble" chunk for top-level lines (imports, module constants/docstring).
   Parsing uses **tree-sitter** (vendored WebAssembly grammars). Over-counting
   (e.g. nested arrows) is acceptable by design — the eventual output is a risk
