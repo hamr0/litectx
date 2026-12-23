@@ -2,6 +2,7 @@
 // hedge, by syntactic kind — also when other callers WERE confirmed (previously silent). Comment,
 // docstring, string-text and docs mentions are noise: shown, but left out of refCount / risk (§7.2).
 
+import { callSitesAndMentions } from "../src/chunker.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
@@ -226,5 +227,27 @@ test("a grammar-less file type from a custom include is counted; only prose exte
   } finally {
     ctx.close();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a name in a JSDoc {type} expression is a type reference; JSDoc prose stays noise", async () => {
+  const body = `/**
+ * Widget prose, {@link Widget} and @see {@link Widget}; import("./Widget.js") in prose.
+ * @param {Widget} a a Widget
+ * @returns {Promise<Widget[]>}
+ * @typedef {{ w: {n: number},
+ *   v: import("./Widget.js").Widget }} Pair
+ * @type {"Widget"}
+ */
+/* {Widget} @type {Widget} */
+// @type {Widget}
+`;
+  const positions = [...body.matchAll(/Widget/g)].map((m) => {
+    const before = body.slice(0, m.index).split("\n");
+    return { row: before.length - 1, col: before[before.length - 1].length };
+  });
+  for (const format of ["js", "ts"]) {
+    const r = await callSitesAndMentions(format, body, "Widget", positions);
+    assert.deepEqual(r.kinds, { type_ref: 3, comment: positions.length - 3 });
   }
 });

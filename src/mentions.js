@@ -83,6 +83,20 @@ const isExportUse = (n) => {
   return p.type === "member_expression" && same(p.childForFieldName("property"), n) && isCjsTarget(p) && same(p.parent?.childForFieldName("left"), p);
 };
 
+// Is offset `i` of a `/** … */` comment inside a `{…}` type expression after a tag (`@param {Store}`,
+// `@returns {Promise<Impact>}`, `{import("./x.js").Foo}`)? That is the type system, not prose. `{@link x}`
+// and quoted text (an import path, a literal type) stay prose.
+function inJsDocType(comment, i) {
+  if (!comment.startsWith("/**")) return false;
+  const open = /@\w+[\s*]*\{/g;
+  while (open.exec(comment) && open.lastIndex <= i) {
+    let depth = 1;
+    for (let j = open.lastIndex; j < i && depth; j++) depth += comment[j] === "{" ? 1 : comment[j] === "}" ? -1 : 0;
+    if (depth && comment[open.lastIndex] !== "@" && (comment.slice(open.lastIndex, i).split(/["'`]/).length & 1)) return true;
+  }
+  return false;
+}
+
 /**
  * Classify one unconfirmed mention.
  * @param {any} n       tree-sitter node covering the matched name
@@ -96,7 +110,7 @@ export function classifyMention(n, name, fmt, body, at) {
   // 1. comment / string text
   let strNode = null;
   for (let p = n; p; p = p.parent) {
-    if (/comment/.test(p.type) || p.type === "hash_bang_line") return "comment";
+    if (/comment/.test(p.type) || p.type === "hash_bang_line") return fmt !== "py" && inJsDocType(p.text, at - p.startIndex) ? "type_ref" : "comment";
     if (p.type === "template_substitution" || p.type === "interpolation") break; // code inside `${…}` — not text
     if (!strNode && STRING_LITERAL.has(p.type)) strNode = p;
   }
