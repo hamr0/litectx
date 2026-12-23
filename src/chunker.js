@@ -31,10 +31,6 @@ const parsers = new Map();
  * @property {boolean} [quiet]     `symbol` is indexed for lookup but not term-boosted in recall
  */
 
-/** Test seam (impact's confirm pass only): set `hook` to a function that throws to simulate a parser failure. */
-/** @type {{ hook: ((body: string) => void) | null }} */
-export const parseFault = { hook: null };
-
 /**
  * Lazily init the WASM runtime and load a grammar once, caching the ready parser.
  * @param {import("./langdef.js").LangDef} lang
@@ -584,7 +580,6 @@ export async function callSitesOf(format, body, name, status) {
   if (!lang) return [];
   let tree;
   try {
-    parseFault.hook?.(body);
     tree = (await parserFor(lang)).parse(body);
   } catch {
     if (status) status.failed = true;
@@ -614,7 +609,6 @@ export async function callSitesAndMentions(format, body, name, mentions) {
   if (!lang) return { sites: [], kinds: null };
   let tree;
   try {
-    parseFault.hook?.(body);
     tree = (await parserFor(lang)).parse(body);
   } catch {
     return { sites: [], kinds: null, failed: true };
