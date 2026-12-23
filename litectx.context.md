@@ -683,8 +683,8 @@ dangerous (a false "isolated → safe" breaks hidden consumers). So:
   but calls not confirmed`). Those mentions all stay counted.
 - **Calls under another name are followed** (slice 5b). Counted as confirmed callers, tagged with
   `caller.alias` and explained by a hedge:
-  - a renamed import: `import { f as g }`, `from m import f as g`, `const { f: g } = require()`
-    (whatever `m` resolves to; over-count is the safe direction), including inside a same-named wrapper;
+  - a renamed import: `import { f as g }`, `from m import f as g`, `const { f: g } = require()`,
+    `const g = require("m").f`, `const g = (await import("m")).f` (whatever `m` resolves to; over-count is the safe direction), including inside a same-named wrapper;
   - a default import, or a whole `require()`, of the default export under any name;
   - an export-side rename: `export { f as g }`, `export default f`, `module.exports = f`,
     `export { f as g } from "./impl"` (barrels, also chained and via `export *`), a Python

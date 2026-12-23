@@ -163,6 +163,25 @@ test("JS: renamed import, default import, CJS rename and export-side renames kee
   );
 });
 
+test("JS: `require(m).f` under a new name keeps its callers, as `{ f: g }` does; a deeper chain is no rename", async () => {
+  await withFiles(
+    {
+      "lib.js": ["function member() {}", "function awaited() {}", "function same() {}", "function bare() {}", "function deep() {}", "module.exports = { member, awaited, same, deep };"],
+      "use.js": ['const m = require("./lib.js").member;', 'const same = require("./lib.js").same;', 'const b = require("@pkg/lib").bare;', 'const d = require("./lib.js").a.deep;', "m();", "same();", "b();", "d();"],
+      "use2.js": ["async function go() {", '  const w = (await import("./lib.js")).awaited;', "  w();", "}"],
+    },
+    async (ctx) => {
+      assert.deepEqual(await aliased(ctx, "member"), ["use.js:5 m"]);
+      assert.deepEqual(await aliased(ctx, "awaited"), ["use2.js:3 w"]);
+      assert.deepEqual(await aliased(ctx, "bare"), ["use.js:7 b"]);
+      assert.deepEqual(await aliased(ctx, "deep"), []);
+      const r = await ctx.impact("same");
+      assert.equal(r?.confirmed, 1);
+      assert.deepEqual(r?.importedBy, ["use.js"]);
+    }
+  );
+});
+
 test("Python: `import f as g` (also inside a same-named wrapper) and an `__init__` alias keep their callers", async () => {
   await withFiles(
     {

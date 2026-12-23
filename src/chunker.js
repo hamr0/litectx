@@ -662,6 +662,15 @@ export async function callSitesAndMentions(format, body, name, mentions) {
  *   Python has none: every module-level import is itself visible to importers.
  */
 
+// `require("./x").foo` / `(await import("./x")).foo` → the call and the one member taken from it. A deeper
+// chain (`.a.b`) leaves a member expression as the call, which names no module.
+function memberTake(v) {
+  if (v?.type !== "member_expression") return { call: v, member: null };
+  let call = v.childForFieldName("object");
+  while (call?.type === "parenthesized_expression") call = call.namedChild(0);
+  return { call, member: v.childForFieldName("property")?.text ?? null };
+}
+
 /** @param {any} n  the call a CJS / dynamic import binding comes from → its specifier, or null */
 function requireSource(n) {
   const v = n?.type === "await_expression" ? n.namedChild(0) : n;
@@ -775,10 +784,12 @@ export async function moduleLinksOf(format, body) {
       } else if (n.type === "assignment_expression") {
         cjsExportLinks(n, out.exports);
       } else if (n.type === "variable_declarator") {
-        const source = requireSource(n.childForFieldName("value"));
+        const { call, member } = memberTake(n.childForFieldName("value"));
+        const source = requireSource(call);
         const name = n.childForFieldName("name");
-        if (source && name?.type === "identifier") out.imports.push({ imported: "*", local: name.text, source });
-        else if (source && name?.type === "object_pattern") {
+        // `const go = require(x).foo` renames `foo`, exactly as `const { foo: go } = require(x)` does
+        if (source && name?.type === "identifier") out.imports.push({ imported: member ?? "*", local: name.text, source });
+        else if (source && !member && name?.type === "object_pattern") {
           for (const c of name.namedChildren) {
             if (c.type === "shorthand_property_identifier_pattern") out.imports.push({ imported: c.text, local: c.text, source });
             else if (c.type === "pair_pattern" && c.childForFieldName("value")?.type === "identifier") {

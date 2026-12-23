@@ -674,7 +674,9 @@ async function aliasCallers(store, root, include, extra, symbol, defs, mentionin
     const f = load(d.path);
     for (const e of f ? (await linksOf(f)).exports : []) if (!e.source && e.local === symbol) expose(d.path, e.exported);
   }
-  const renamed = new RegExp(`(?<![\\w$])${symbol.replace(/\$/g, "\\$")}(\\s+as\\s|\\s*:)`);
+  // `f as g`, `{ f: g }`, or `require("m").f`
+  const word = symbol.replace(/\$/g, "\\$");
+  const renamed = new RegExp(`(?<![\\w$])${word}(\\s+as\\s|\\s*:)|(require|import)\\s*\\([^()]*\\)[\\s)]*\\??\\.\\s*${word}(?![\\w$])`);
   for (const rel of mentioning) {
     const f = load(rel);
     if (!f || !renamed.test(f.body)) continue;
