@@ -13,6 +13,7 @@ All notable changes to this project are documented here, following
 
 ### Fixed
 
+- `impact()` returned "not defined" (and the pre-edit hook stayed silent) for functions bound to a name (`const f = () => {}`, class-field arrows, `exports.f = function`), TS `enum` and `abstract class`, and module-level constants. All are definitions now; constants are looked up on demand. Because such a definition's own declaration line is no longer counted as a mention, and same-name locals now count as definitions, `refCount` can read lower for a name that also has one. Recall ranking and chunk pointers are unchanged. **The upgrade triggers one full re-index.**
 - `impact()` missed callers in hidden directories (`.github/scripts/`) and in tracked files that `.gitignore` matches: the sweep now covers every indexed file.
 - `impact()`: `importedBy` missed namespace, module-object (`const m = require()`), default and renamed importers; it now also reads the persisted import graph.
 - Pre-edit hook reported the wrong symbol, with its lower risk, for edits inside constructors (now the class), under multi-line signatures and in TS methods with return types. It now picks the symbol with the indexer's chunker on the file's current content; a `Write` that edits one method no longer also reports its unchanged class.

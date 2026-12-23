@@ -396,8 +396,8 @@ return shape follows the `kind` argument:
 > best carries your query terms (0-based inclusive lines). It **localizes, never reorders** —
 > **code** ranking stays file-level and bench-identical (for indexed **md** the row is already one heading
 > section, so `chunk` is that section's own range — see "Markdown sections" below). The most *specific* match wins: a class that
-> merely contains the matching method never shadows it, and an anonymous arrow is labeled with
-> its nearest named container. A symbol's chunk now **includes its own leading doc-comment**
+> merely contains the matching method never shadows it, and an arrow or function expression (anonymous
+> or bound to a name) is labeled with its nearest declared container; with none, it shows its bound name. A symbol's chunk now **includes its own leading doc-comment**
 > (JS/TS JSDoc / `//` immediately above the def; Python's docstring is in-body so already inside) —
 > two payoffs: a query phrased in a function's *documentation* localizes to that function (not the
 > file preamble where the comment would orphan), **and `recall({ body: true })` returns the docstring
@@ -601,7 +601,9 @@ await kb.ingest(policyPdf, { filename: "refund-policy.pdf" }); // publish to the
 The **impact** view (§7): *if I change this symbol, what's the blast radius and how risky?*
 **Computed on demand, not persisted** — callees by a tree-sitter walk of the symbol's body,
 callers by an `rg -w` sweep confirmed with tree-sitter. No LSP, ever. Returns `null` when the
-symbol isn't defined in the index (impact answers for *your* symbols). Async (it shells `rg`).
+symbol isn't defined in the index (impact answers for *your* symbols; see *What counts as a
+definition* below). A member call inside a same-named bound function (`const save = () => api.save()`)
+is still counted. Async (it shells `rg`).
 **Throws `RipgrepMissingError` (`.code = "RIPGREP_MISSING"`, exported) when `rg` is not on `PATH`** —
 the caller sweep can't run, and a silent 0-caller result would be a §7.2 false isolation (the one
 dangerous error), so `impact()` refuses rather than under-count. `recall()`/`index()`/`get()` don't
@@ -1495,11 +1497,20 @@ library's job, not a surface re-export.
 Indexing now also splits each file into **symbol/section chunks** with line
 ranges, stored in a `nodes` table:
 
-- **Code** (TS, JS, Python) → one chunk per function / method / class, plus a
+- **Code** (TS, JS, Python) → one chunk per function / method / class (plus TS
+  interface / type / enum / abstract class), and a
   "preamble" chunk for top-level lines (imports, module constants/docstring).
   Parsing uses **tree-sitter** (vendored WebAssembly grammars). Over-counting
   (e.g. nested arrows) is acceptable by design — the eventual output is a risk
   *bucket*, not a precise reference list.
+- **What counts as a definition** (a name `impact()` can assess): the declarations above; a function
+  value named by its binding (`const f = () => {}`, `let f = async function () {}`, a class field
+  `handle = () => {}`, `exports.f = …` / `module.exports.f = …`); and a module-level constant (JS/TS
+  `const|let|var X = …`, Python `X = …`), which `impact()` looks up on demand, only when no other
+  definition has that name. Not definitions: `require()` bindings, other member assignments
+  (`obj.f = () => {}` patches someone else's name), object-literal properties, and wrapped values inside a
+  function (`const cb = useCallback(() => {}, [])`). Constants are not chunks, so the pre-edit hook
+  says nothing for an edit to one. Bound names add no term weight to recall.
 - **Markdown** → one chunk per heading section (every level `#`..`######`).
 - **Anything else / parse failure** → a single file-level chunk (never throws).
 
@@ -1628,9 +1639,6 @@ synchronously against the file except parsing, which uses an async WASM runtime.
 - **`git ls-files` is preferred.** In a git repo, only tracked files are indexed
   (untracked files need `git add` or a non-git fallback). Outside a git repo, a
   filesystem walk is used instead.
-- **Arrow-function consts have no symbol name.** `export const Card = () => …` is chunked but anonymous,
-  so `impact("Card")` returns `null` when that is its only definition; `function Card()` is found. This
-  matters most for React components.
 - **`recall()` and `get()` write — unless you opt out.** Since slice 7, every recall appends
   its hits to the `recall_log` audit table, and since slice 9 every `get` appends a fetch row
   (tagged `action: 'fetch'`, kept apart from recall's demand signal; `recall({ body: true })` also logs one
