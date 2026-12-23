@@ -7,6 +7,10 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Security
+
+- **The optional `mammoth` peer (DOCX ingest) now starts at `^1.13.0`.** 1.12.2 and older have GHSA-fp33-4hh4-xjj5: a DOCX of a few KB with a crafted embedded style map could freeze `ingest()`, and the process with it, for seconds or longer. If you have an older `mammoth` installed, run `npm i mammoth@^1.13.0`, otherwise npm may stop with ERESOLVE. The newer `mammoth` backslash-escapes more punctuation (link targets; in 1.13.1 also `<`, `>` and `&`), so the stored text of a DOCX ingested again can differ in those backslashes; the words searched are the same.
+
 ### Changed
 
 - **The pre-edit hook no longer skips your edit permission prompt.** Since v0.4.0 it answered `permissionDecision: "allow"` for the edits it reported on, which in Claude Code approves the edit without asking you. It now only adds its warning, so **you may see edit prompts you didn't before**. The hook runs from the installed package: updating litectx (`litectx update`) is enough; re-run `litectx setup` only if `settings.json` points at a different copy.

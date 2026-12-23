@@ -48,7 +48,7 @@
   },
   "peerDependencies": {
     "@huggingface/transformers": "^4.3.2",
-    "mammoth": "^1.8.0",
+    "mammoth": "^1.13.0",
     "pdfjs-dist": "^4.0.0 || ^5.0.0 || ^6.0.0"
   },
   "peerDependenciesMeta": {
@@ -96,7 +96,7 @@
   "devDependencies": {
     "@huggingface/transformers": "^4.3.2",
     "@types/node": "^22.19.19",
-    "mammoth": "^1.8.0",
+    "mammoth": "^1.13.0",
     "pdfjs-dist": "^4.0.0",
     "typescript": "^5.9.3"
   }
