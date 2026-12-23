@@ -174,7 +174,10 @@
       if (busyMe) mb.insertBefore(el("span", "spin"), mb.firstChild);
       mb.disabled = (!!s.busy && !busyMe) || (busyMe && !!s.busy.cancelling); right.appendChild(mb);
     }
-    right.appendChild(chip("sources", s.settings, function () { s.settings = !s.settings; renderPanel(); }, "add, remove or switch sources"));
+    right.appendChild(chip("sources", s.settings, function () {
+      s.settings = !s.settings; if (!s.settings) s.msg = ""; // the panel's message goes with it, not into the results
+      renderPanel();
+    }, "add, remove or switch sources"));
     var th = chip("theme", false, function () {
       var cur = document.documentElement.getAttribute("data-theme"), next = cur === "light" ? "dark" : cur === "dark" ? null : "light";
       if (next) document.documentElement.setAttribute("data-theme", next); else document.documentElement.removeAttribute("data-theme");
