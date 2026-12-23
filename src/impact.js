@@ -98,6 +98,9 @@ const PROSE_EXT = new Set([".md", ".markdown", ".rst", ".txt"]);
 // don't use up the cap.
 const CONFIRM_FILE_CAP = 300;
 
+/** `s` as a literal inside a RegExp: a name is never a pattern (a method can be called `"a)b"`) */
+const escapeRegExp = (/** @type {string} */ s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 /**
  * Risk bucket from a reference count. Aurora-validated thresholds (lsp_tool `_calculate_risk`):
  * @param {number} n
@@ -733,7 +736,7 @@ async function aliasCallers(store, root, include, extra, symbol, defs, mentionin
     for (const e of f ? (await linksOf(f)).exports : []) if (!e.source && e.local === symbol) expose(d.path, e.exported);
   }
   // `f as g`, `{ f: g }`, or `require("m").f`
-  const word = symbol.replace(/\$/g, "\\$");
+  const word = escapeRegExp(symbol);
   const renamed = new RegExp(`(?<![\\w$])${word}(\\s+as\\s|\\s*:)|(require|import)\\s*\\([^()]*\\)[\\s)]*\\??\\.\\s*${word}(?![\\w$])`);
   for (const rel of mentioning) {
     const f = load(rel);
@@ -753,7 +756,7 @@ async function aliasCallers(store, root, include, extra, symbol, defs, mentionin
   const words = new Map();
   const writes = (/** @type {string} */ body, /** @type {string} */ name) => {
     let re = words.get(name);
-    if (!re) words.set(name, (re = new RegExp(`(?<![$\\p{ID_Continue}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![$\\p{ID_Continue}])`, "u")));
+    if (!re) words.set(name, (re = new RegExp(`(?<![$\\p{ID_Continue}])${escapeRegExp(name)}(?![$\\p{ID_Continue}])`, "u")));
     return body.includes(name) && re.test(body);
   };
   const consumers = (/** @type {string} */ file, /** @type {string} */ name) => {
@@ -837,7 +840,7 @@ async function aliasCallers(store, root, include, extra, symbol, defs, mentionin
  */
 async function graphImporters(store, root, symbol, defs, mentioning, importers) {
   const tsPaths = loadTsPaths(root);
-  const name = symbol.replace(/[$]/g, "\\$&");
+  const name = escapeRegExp(symbol);
   const exportsAsDefault = new RegExp(
     `(export\\s+default|module\\.exports\\s*=)\\s+((async\\s+)?(function\\b\\s*\\*?|class\\b)\\s*)?${name}(?![\\w$])|(?<![\\w$])${name}\\s+as\\s+default\\b`,
   );
