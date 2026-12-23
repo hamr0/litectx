@@ -42,7 +42,7 @@ All notable changes to this project are documented here, following
 - `impact()`: a hedge names files that failed to parse during caller confirmation (`N file(s) couldn't be parsed (…) — their mentions are counted but calls not confirmed`).
 - Pre-edit hook (`integrations/claude/pre-edit-impact.mjs`) also runs on `MultiEdit` (each edit's enclosing symbol) and `Write` over an existing file (symbols it changes or removes, up to 3, highest blast radius first); `litectx setup` now installs the matcher `Edit|MultiEdit|Write` and upgrades an older `Edit`-only entry in place (a group shared with another hook is split, leaving that hook's matcher untouched). `litectx status` label updated.
 - `impact()`: mentions in docs/config files with no code grammar (`.md`) are labelled "N in docs (.md)" instead of "not classified (… confirm cap or unreadable)", and count as noise (no hedge beside confirmed callers).
-- `impact()`: one hedge now explains mentions that are counted but not confirmed as calls, by kind (`5 passed as a value, 4 import, 3 string key (+40 in comments/strings)`), also when other callers were confirmed.
+- `impact()`: one hedge now explains mentions that are counted but not confirmed as calls, by kind (`8 mention(s) couldn't be confirmed as calls: 5 passed as a value, 3 string key — counted, not dropped (§7.2); plus 4 import/export mention(s), also counted (not counted: 40 in comments/strings)`), also when other callers were confirmed.
 
 ### Docs
 

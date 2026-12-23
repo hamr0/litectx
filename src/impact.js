@@ -206,10 +206,10 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
   const callers = [];
   const hedges = [];
   if (stale.length) hedges.push(`index is stale for ${stale.join(", ")} — definitions read from disk; run index`);
-  const others = allDefs.filter((d) => !defs.includes(d));
-  if (others.length) {
-    const paths = [...new Set(others.map((d) => d.path))].join(", ");
-    hedges.push(`${others.length} other definition(s) named ${symbol} (${paths}) — some callers may be theirs`);
+  const otherDefs = allDefs.filter((d) => !defs.includes(d));
+  if (otherDefs.length) {
+    const paths = [...new Set(otherDefs.map((d) => d.path))].join(", ");
+    hedges.push(`${otherDefs.length} other definition(s) named ${symbol} (${paths}) — some callers may be theirs`);
   } else if (defs.length > 1) {
     const paths = [...new Set(defs.map((d) => d.path))].join(", ");
     hedges.push(`${defs.length} definitions named ${symbol} (${paths}) — callers are counted across all of them; pass a file to pick one`);

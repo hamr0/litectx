@@ -177,10 +177,9 @@ function assertPairwise(bad, ok, n) {
 }
 
 test("perf: a heading line with a long whitespace run costs about the same as a plain one of equal size (was cubic: 1500 spaces ~1.5 s)", () => {
-  // relative, not absolute: a loaded box slows both sides alike. Old code is ~1000x the plain line, new ~1x.
-  const plain = best("# a" + "b".repeat(1500) + "x");
-  const spaced = Math.max(best("# a" + " ".repeat(1500) + "x"), best("## a" + " ".repeat(1500) + "x ##"));
-  assert.ok(spaced < 25 * Math.max(plain, 4), `spaced ${spaced.toFixed(1)} ms vs plain ${plain.toFixed(1)} ms`);
+  const ws = " ".repeat(1500), plain = "# a" + "b".repeat(1500) + "x";
+  assertPairwise("# a" + ws + "x", plain, 1);
+  assertPairwise("## a" + ws + "x ##", plain, 1);
 });
 
 test("headings: closing # run and surrounding space are stripped", () => {
