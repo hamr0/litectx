@@ -767,9 +767,13 @@ export async function moduleLinksOf(format, body) {
     return out;
   }
   try {
-    (function walk(n) {
+    // only these node types carry a link. descendantsOfType walks inside WASM and builds JS objects for
+    // the matches alone (a JS walk of every node cost seconds per bundle); depth is unchanged, so a
+    // `require` or a Python import inside a function body still counts.
+    const types = format === "py" ? ["import_statement", "import_from_statement"] : ["import_statement", "export_statement", "assignment_expression", "variable_declarator"];
+    for (const n of tree.rootNode.descendantsOfType(types)) {
       if (format === "py") {
-        if (n.type === "import_statement" || n.type === "import_from_statement") pyLinks(n, out.imports);
+        pyLinks(n, out.imports);
       } else if (n.type === "import_statement") {
         jsImportLinks(n, out.imports);
       } else if (n.type === "export_statement") {
@@ -789,8 +793,7 @@ export async function moduleLinksOf(format, body) {
           }
         }
       }
-      for (const c of n.namedChildren) walk(c);
-    })(tree.rootNode);
+    }
     return out;
   } finally {
     tree.delete(); // WASM-heap tree: free it (not GC'd)

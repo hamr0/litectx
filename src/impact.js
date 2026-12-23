@@ -646,8 +646,15 @@ async function aliasCallers(store, root, include, extra, symbol, defs, mentionin
   const near = new Map();
   /** @type {Map<string, string[]>} exposed name → files that write it (path aliases name no stem) */
   const writing = new Map([[symbol, mentioning]]);
+  // whole-identifier test: a bundle exports under one-letter names, which a substring finds everywhere
+  const words = new Map();
+  const writes = (/** @type {string} */ body, /** @type {string} */ name) => {
+    let re = words.get(name);
+    if (!re) words.set(name, (re = new RegExp(`(?<![$\\p{ID_Continue}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![$\\p{ID_Continue}])`, "u")));
+    return body.includes(name) && re.test(body);
+  };
   const consumers = (/** @type {string} */ file, /** @type {string} */ name) => {
-    if (name !== "default" && !writing.has(name)) writing.set(name, rgListFiles(name, root, include, extra));
+    if (name !== "default" && !writing.has(name)) writing.set(name, rgListFiles(name, root, include, extra, true));
     let list = near.get(file);
     if (!list) {
       let stem = basename(file).replace(/\.[^.]+$/, ""); // "src/widget-impl.ts" → "widget-impl"
@@ -664,7 +671,9 @@ async function aliasCallers(store, root, include, extra, symbol, defs, mentionin
     const [file, name] = queue[i];
     for (const rel of consumers(file, name)) {
       const f = load(rel);
-      if (!f || (name !== "default" && !f.body.includes(name) && !/export\s*\*/.test(f.body))) continue;
+      // Python imports only Python, JS/TS only JS/TS: the other family can never resolve to `file`
+      if (!f || (f.fmt === "py") !== file.endsWith(".py")) continue;
+      if (name !== "default" && !writes(f.body, name) && !/export\s*\*/.test(f.body)) continue;
       const links = await linksOf(f);
       for (const b of links.imports) {
         if ((b.imported !== name && b.imported !== "*") || !resolves(rel, f.fmt, b.source, file)) continue;
@@ -760,17 +769,18 @@ function fmtOf(relPath) {
 }
 
 /**
- * `rg -l -F` — repo-relative files containing the literal `text`, scoped to the indexed extensions.
+ * `rg -l -F` (`-w` with `word`) — repo-relative files containing the literal `text`, scoped to the indexed extensions.
  * A bounded discovery sweep (which files even mention a def's module name) before the precise
  * tree-sitter pass; over-listing is harmless (each candidate is confirmed downstream).
  * @param {string} text
  * @param {string} root
  * @param {string[]} include
  * @param {string[]} extra
+ * @param {boolean} [word]  whole-word matches only
  * @returns {string[]}
  */
-function rgListFiles(text, root, include, extra) {
-  const out = rgSweep(["-l", "-F"], text, root, include, extra, 64 * 1024 * 1024);
+function rgListFiles(text, root, include, extra, word = false) {
+  const out = rgSweep(word ? ["-l", "-F", "-w"] : ["-l", "-F"], text, root, include, extra, 64 * 1024 * 1024);
   return out.split("\n").filter(Boolean).map((p) => relative(root, p));
 }
 
