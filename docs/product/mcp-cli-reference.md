@@ -177,18 +177,20 @@ published version, and apply to every project):
 
 ```jsonc
 "hooks": {
-  "PreToolUse": [{ "matcher": "Edit", "hooks": [{ "type": "command",
+  "PreToolUse": [{ "matcher": "Edit|MultiEdit|Write", "hooks": [{ "type": "command",
     "command": "node /home/<you>/.local/lib/node_modules/litectx/integrations/claude/pre-edit-impact.mjs" }] }],
   "SessionStart": [{ "matcher": "", "hooks": [{ "type": "command",
     "command": "/home/<you>/.local/lib/node_modules/litectx/integrations/claude/warm-index.sh" }] }]
 }
 ```
 
-- **`pre-edit-impact.mjs`** — `PreToolUse:Edit` hook. Finds the symbol enclosing the
-  edit (indentation + block-open scan), runs litectx **`impact()`**, and returns it as
-  `additionalContext` the model sees before editing (callers, ref count, risk; a ⚠️ on
-  HIGH). **Never blocks** — any failure path just allows the edit and adds nothing. This
-  is the **LSP-free replacement** for an old language-server pre-edit check: same intent
+- **`pre-edit-impact.mjs`** — `PreToolUse` hook on `Edit`, `MultiEdit` and `Write` (`litectx setup`
+  installs that matcher). For `Edit`/`MultiEdit` it assesses the symbol enclosing each edit; for a
+  `Write` over an existing file, the symbols the new content changes or removes. It runs litectx
+  **`impact()`** and returns up to 3 results, highest blast radius first, as `additionalContext` the
+  model sees before editing (callers, ref count, risk; a ⚠️ on HIGH), naming any symbols past its
+  sweep cap that it did not check. **Never blocks** — any failure path just allows the edit and adds
+  nothing. This is the **LSP-free replacement** for an old language-server pre-edit check: same intent
   (warn before touching a high-fan-in symbol), but the reference count comes from
   litectx's ripgrep + tree-sitter resolution — see [§ No LSP](#5-no-lsp-and-the-aurora-question).
 - **`warm-index.sh`** — `SessionStart` hook. Inside a git repo, runs
@@ -221,8 +223,8 @@ the published package and the hook gets all of them:
   renamed barrel / path-alias callers on demand (impact-only; recall ranking unchanged).
 
 Because the hook imports `LiteCtx` from whatever copy its path points at, aligning the
-hook to the **global published install** means it runs the **published 0.5.0 `impact()`**
-— every enhancement above, no working-tree drift.
+hook to the **global published install** means it runs the **published `impact()`**
+— no working-tree drift.
 
 ---
 

@@ -145,9 +145,10 @@ neighbours for code. See flow 4.2. `get(path)` reads the file fresh from disk. `
 
 **Impact (the "who calls this" view).** Computed on demand, never stored. Callees come from a tree-sitter
 walk of the symbol's body; callers come from `rg -w` (ripgrep, whole-word) confirmed with tree-sitter
-(`src/impact.js:131-200`). Risk is `low` for 2 or fewer references, `medium` for 3-10, `high` for 11+
-(`src/impact.js:92-96`), using the larger of confirmed calls and raw text mentions. A missing `rg` throws
-instead of reporting "0 callers" (`src/impact.js:29`, `src/impact.js:66`). Only **import** edges are persisted
+(`src/impact.js:151-349`). Risk is `low` for 2 or fewer references, `medium` for 3-10, `high` for 11+
+(`src/impact.js:106-110`), using the larger of confirmed calls and code mentions (comments, docstrings, string
+text and docs files are not counted). A missing `rg` throws
+instead of reporting "0 callers" (`src/impact.js:34`, `src/impact.js:74`). Only **import** edges are persisted
 (`src/store.js:797`); call relationships are never stored.
 
 ### 2.3 Episodic memory (episodes)
@@ -495,15 +496,15 @@ flowchart TD
   RB --> HG["hedges: never a bare 'isolated'"]
 ```
 
-1. Definitions are read from `nodes` (`src/store.js:1925`, `src/impact.js:132-133`).
-2. Callees: walk each definition body and keep names that are indexed symbols (`src/impact.js:139-146`).
-3. Callers: `rg -F -w --json` for the name (`src/impact.js:239-241`), minus hits inside the definition itself
-   (`src/impact.js:155-156`), then tree-sitter confirms real call sites in up to 300 files (`src/impact.js:85,167-181`).
-   Re-export aliases are checked separately (`src/impact.js:189-191,279`).
+1. Definitions are read from `nodes`, and files changed or added since the last index are re-read from disk (`src/store.js:2082`, `src/impact.js:153`).
+2. Callees: walk each definition body and keep names that are indexed symbols (`src/impact.js:175-184`).
+3. Callers: `rg -F -w --json` for the name (`src/impact.js:188`), minus hits inside the definition itself
+   (`src/impact.js:194`), then tree-sitter confirms real call sites in up to 300 files (`src/impact.js:99,233-266`).
+   Callers under another name (renamed import, re-export alias) are checked separately (`src/impact.js:277,617`).
 4. `refCount` is the larger of confirmed calls and code mentions (rg hits minus comments, docstrings, string text and docs files); the bucket comes from that.
    Over-counting is deliberate: a false "isolated" is the one dangerous answer.
-5. Zero references produces a hedge saying "review candidate, not a confirmed isolation" (`src/impact.js:208-214`).
-6. A missing `rg` throws (`src/impact.js:29`, `src/impact.js:66`). `recall`, `index`, and `get` never use `rg`.
+5. Zero references produces a hedge saying "review candidate, not a confirmed isolation" (`src/impact.js:318-329`).
+6. A missing `rg` throws (`src/impact.js:34`, `src/impact.js:74`). `recall`, `index`, and `get` never use `rg`.
 
 ## 5. What litectx deliberately does not do
 

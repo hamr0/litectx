@@ -90,10 +90,12 @@ batch tooling, read-only-db) don't pollute the demand signal (litectx-prd.md:618
 ## View 2 — `impact()`
 
 ```js
-const blast = await lc.impact({ file: "src/auth.ts", line: 42 });
-// → { symbol, usedBy:{refs, files}, risk:"low"|"med"|"high", complexity, callers, callees }
+const blast = await lc.impact("parseConfig");                          // null if the name is not defined
+const one = await lc.impact("parseConfig", { file: "src/config.js" }); // pick one of several same-name defs
+// → { symbol, defs, refCount, confirmed, mentions, codeMentions, risk:"low"|"medium"|"high",
+//     complexity, callers, importedBy, callees, hedges }
 ```
-(litectx-prd.md:188-190)
+(`src/index.js`, `impact()`; shape in `src/impact.js`, typedef `Impact`)
 
 ## The write path — `remember()` / `forget()`
 
