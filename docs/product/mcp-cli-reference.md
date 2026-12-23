@@ -187,11 +187,12 @@ published version, and apply to every project):
 - **`pre-edit-impact.mjs`** — `PreToolUse` hook on `Edit`, `MultiEdit` and `Write` (`litectx setup`
   installs that matcher). For `Edit`/`MultiEdit` it assesses the symbol enclosing each edit; for a
   `Write` over an existing file, the symbols the new content changes or removes. It runs litectx
-  **`impact()`** and returns up to 3 results, highest blast radius first, as `additionalContext` the
-  model sees before editing (callers, ref count, risk; a ⚠️ on HIGH), naming any symbols past its
-  sweep cap that it did not check. **Never blocks** — any failure path just allows the edit and adds
-  nothing. This is the **LSP-free replacement** for an old language-server pre-edit check: same intent
-  (warn before touching a high-fan-in symbol), but the reference count comes from
+  **`impact()`** and returns up to 3 results, highest blast radius first, as `additionalContext`
+  (callers, ref count, risk; a ⚠️ on HIGH), naming any symbols past its
+  sweep cap that it did not check. Claude reads it with the edit's result, so after the edit has run.
+  **It only adds a warning** — it never blocks and leaves your permission prompts as they are; a
+  failed check says so. This is the **LSP-free replacement** for an old language-server pre-edit check: same intent
+  (warn about touching a high-fan-in symbol), but the reference count comes from
   litectx's ripgrep + tree-sitter resolution — see [§ No LSP](#5-no-lsp-and-the-aurora-question).
 - **`warm-index.sh`** — `SessionStart` hook. Inside a git repo, runs
   `index --embeddings` on the current project (180 s timeout, silent, non-fatal) so

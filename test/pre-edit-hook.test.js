@@ -50,7 +50,7 @@ function run(root, payload, env = process.env) {
 test("Edit: reports the enclosing symbol", async () => {
   await withRepo(async (root) => {
     const out = run(root, { tool_name: "Edit", tool_input: { file_path: join(root, "lib.js"), old_string: "return 1;", new_string: "return 9;" } });
-    assert.equal(out.permissionDecision, "allow");
+    assert.equal(out.permissionDecision, undefined, "the hook must not skip the permission prompt");
     assert.match(out.additionalContext, /'alpha' risk:/);
     assert.match(out.additionalContext, /imported-by: use\.js/);
     assert.doesNotMatch(out.additionalContext, /'beta'/);
@@ -185,14 +185,14 @@ test("checked symbols ranked past the three shown are named, not dropped", async
   });
 });
 
-test("when impact() fails (no ripgrep) the hook says so and names every symbol, still allowing the edit", async () => {
+test("when impact() fails (no ripgrep) the hook says so and names every symbol, with no permission decision", async () => {
   const names = Array.from({ length: 10 }, (_, i) => `fn${i}`);
   const lib = names.flatMap((n, i) => [`export function ${n}() {`, `  return ${i};`, "}"]);
   await withFiles({ "lib.js": lib }, async (root) => {
     const content = lib.join("\n").replace(/return (\d);/g, "return $1 + 1;") + "\n";
     const env = { ...process.env, PATH: join(root, "no-bin") };
     const out = run(root, { tool_name: "Write", tool_input: { file_path: join(root, "lib.js"), content } }, env);
-    assert.equal(out.permissionDecision, "allow");
+    assert.equal(out.permissionDecision, undefined, "a failed check must not skip the permission prompt");
     assert.match(out.additionalContext, /the check failed \(ripgrep \(rg\) is not on PATH\)\. 10 symbol\(s\) not checked: fn0, .*, \+2 more\./);
   });
 });

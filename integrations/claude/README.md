@@ -3,11 +3,12 @@
 Two **Claude-Code-specific** hooks, plus a note on registering the **generic** MCP server. All
 opt-in — nothing in the library depends on any of this.
 
-- `pre-edit-impact.mjs` — **Claude-only** `PreToolUse` hook (`Edit`, `MultiEdit`, `Write`). Before an edit, it finds the
+- `pre-edit-impact.mjs` — **Claude-only** `PreToolUse` hook (`Edit`, `MultiEdit`, `Write`). On an edit, it finds the
   enclosing symbol, using litectx's own chunker on the file as it is now (an edit in a constructor
   reports the class; an edit in a local arrow helper reports the helper and what encloses it) (for `Write` over an existing file: the symbols the new content changes or
   removes, up to 3; symbols past its sweep cap, or past the 3 shown, are named; if `impact()` itself fails, e.g. no `rg`, it says the check failed and why) and surfaces litectx `impact()` (callers, reference count, low/med/high risk
-  bucket) as `additionalContext`. LSP-free; never blocks the edit. Emits Claude Code's
+  bucket) as `additionalContext`. LSP-free. It only adds a warning: it never blocks the edit and leaves your
+  permission prompts as they are. Claude reads the warning with the edit's result, so after the edit has run, not before it. Emits Claude Code's
   `hookSpecificOutput` shape, so it is specific to Claude Code.
 - `warm-index.sh` — **Claude-only** `SessionStart` hook. Incrementally re-indexes the current repo
   so `recall` is fresh without a manual `index`. Silent, non-fatal.

@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 // Optional Claude Code PreToolUse hook (Edit, MultiEdit, Write) — surfaces litectx `impact()` (blast radius + a
-// low/med/high risk bucket) for the symbol you're about to edit, as `additionalContext` the model
-// sees before the edit. Edit/MultiEdit: the symbol enclosing each edit. Write over an EXISTING file: the
+// low/med/high risk bucket) for the symbol being edited, as `additionalContext`. Claude reads it
+// together with the edit's result, so after the edit has run, not before it. Edit/MultiEdit: the symbol enclosing each edit. Write over an EXISTING file: the
 // symbols whose definition the new content changes or removes (a few, highest blast radius first). This is the LSP-free replacement for an aurora-LSP pre-edit check: same
-// idea (warn before touching a high-fan-in symbol), but the reference count comes from litectx's
+// idea (warn about touching a high-fan-in symbol), but the reference count comes from litectx's
 // ripgrep + tree-sitter resolution, no language server.
 //
 // Opt-in and self-contained: nothing in the library depends on this file (see ../README in
-// integrations/claude). It reads the tool payload on stdin, NEVER blocks the edit (always allow),
-// and stays silent unless it finds a defined symbol with a real blast radius. Imports the library
+// integrations/claude). It reads the tool payload on stdin and only ADDS a warning: it never
+// blocks the edit and returns no permission decision, so your permission prompts stay as they are.
+// It reports the defined symbols it finds, 0-ref ones included (a Write: only those with a ref or a
+// mention), says so when the check failed, and stays silent when it has nothing to report (e.g. not a
+// code file, a new file, an unindexed repo, no defined symbol). Imports the library
 // in-process (one node spawn per edit, no subprocess fan-out).
 //
 // Wiring (settings.json), pointed at your checkout:
@@ -49,7 +52,7 @@ const symbolsAt = (chunks, line0) => {
   return around.slice(0, end).map((c) => c.symbol);
 };
 
-const bail = () => process.exit(0); // every failure path = allow the edit, add nothing
+const bail = () => process.exit(0); // exit with no output: the edit goes on as if there were no hook
 
 /** nearest .git ancestor of `start`, or `start` itself */
 function repoRoot(start) {
@@ -130,7 +133,7 @@ try {
     }
   }
 } catch (e) {
-  // ripgrep missing, unreadable index, etc. — say so rather than read as clean; the edit is still allowed
+  // ripgrep missing, unreadable index, etc. — say so rather than read as clean; the edit is not blocked
   failure = e?.code === "RIPGREP_MISSING" ? "ripgrep (rg) is not on PATH" : String(e?.message ?? e).split("\n")[0].slice(0, 120);
   if (!unchecked.length) unchecked = [...symbols];
 }
@@ -163,7 +166,6 @@ process.stdout.write(
   JSON.stringify({
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
-      permissionDecision: "allow",
       additionalContext: sections.join("\n\n"),
     },
   })
