@@ -621,7 +621,7 @@ export async function callSitesAndMentions(format, body, name, mentions) {
   }
   try {
     const { sites, ids } = confirmWalk(tree, lang, name);
-    const lineStart = [0];
+    const lineStart = [body.charCodeAt(0) === 0xfeff ? 1 : 0]; // rg's columns on line 1 don't count a BOM
     for (let i = 0; i < body.length; i++) if (body.charCodeAt(i) === 10) lineStart.push(i + 1);
     /** @type {Record<string, number>} */
     const kinds = {};

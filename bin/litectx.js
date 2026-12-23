@@ -290,7 +290,8 @@ async function main() {
     console.log(`${r.symbol}\trisk:${r.risk}\trefs:${r.refCount} (confirmed ${r.confirmed} / code ${r.codeMentions} / mentions ${r.mentions})\tcomplexity:${r.complexity}`);
     for (const d of r.defs) console.log(`  def\t${d.path}:${d.startLine + 1}`);
     if (r.callees.length) console.log(`  calls\t${r.callees.join(", ")}`);
-    for (const f of r.importedBy) console.log(`  imported-by\t${f}`);
+    for (const f of r.importedBy.slice(0, opts.n ?? 15)) console.log(`  imported-by\t${f}`);
+    if (r.importedBy.length > (opts.n ?? 15)) console.log(`  …\t${r.importedBy.length - (opts.n ?? 15)} more importers`);
     for (const c of r.callers.slice(0, opts.n ?? 15)) console.log(`  called-by\t${c.path}:${c.line + 1}${c.symbol ? `\t(${c.symbol})` : ""}`);
     if (r.callers.length > (opts.n ?? 15)) console.log(`  …\t${r.callers.length - (opts.n ?? 15)} more callers`);
     for (const h of r.hedges) console.log(`  ⚠ ${h}`);

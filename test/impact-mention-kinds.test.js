@@ -24,7 +24,7 @@ async function impactOf(files, symbol) {
 }
 
 const LIB = ["export function target() {", "  return 1;", "}"];
-const hedgeOf = (r) => r.hedges.find((h) => /couldn't be confirmed as calls/.test(h));
+const hedgeOf = (r) => r.hedges.find((h) => /couldn't be confirmed as calls|import\/export mention/.test(h));
 const zeroHedgeOf = (r) => r.hedges.find((h) => /NOT a confirmed isolation/.test(h));
 
 test("unconfirmed mentions are explained by kind even when callers WERE confirmed (import / value / string key)", async () => {
@@ -49,9 +49,9 @@ test("unconfirmed mentions are explained by kind even when callers WERE confirme
   assert.equal(r.mentions, 4, "import + call + callback + string key");
   const h = hedgeOf(r);
   assert.ok(h, `a hedge must explain the unconfirmed mentions; got ${JSON.stringify(r.hedges)}`);
-  assert.match(h, /3 mention\(s\) couldn't be confirmed as calls/);
+  assert.match(h, /2 mention\(s\) couldn't be confirmed as calls/);
   assert.match(h, /1 passed as a value/);
-  assert.match(h, /1 import/);
+  assert.match(h, /plus 1 import\/export mention/);
   assert.match(h, /1 string key/);
 });
 
@@ -91,8 +91,8 @@ test("CJS `const { X } = require(…)` is an import, not an unknown", async () =
   );
   assert.ok(r);
   const h = hedgeOf(r);
-  assert.match(h, /1 import/);
-  assert.doesNotMatch(h, /other/);
+  assert.match(h, /^1 import\/export mention/);
+  assert.doesNotMatch(h, /other|confirmed/);
 });
 
 test("actionable kinds are all counted: refCount is every code mention, not just confirmed calls", async () => {
@@ -142,7 +142,7 @@ test("CommonJS export lines and `export default name` are exports, not values pa
   for (const [line, n] of Object.entries(forms)) {
     const r = await impactOf({ "lib.js": LIB, "use.js": [line] }, "target");
     const h = hedgeOf(r);
-    assert.match(h, new RegExp(`as calls: ${n} export\\b`), `${line} → ${h}`);
+    assert.match(h, new RegExp(`^${n} import/export mention`), `${line} → ${h}`);
   }
   // a plain object / argument is still a value
   const r = await impactOf({ "lib.js": LIB, "use.js": ["register({ target });", "const t = { go: target };"] }, "target");
@@ -162,7 +162,7 @@ test("comments, strings and docs are shown but not counted: 1 caller reads low, 
   assert.equal(r.codeMentions, 2, "import + call");
   assert.equal(r.refCount, 2);
   assert.equal(r.risk, "low");
-  assert.match(hedgeOf(r), /^1 mention\(s\) couldn't be confirmed as calls: 1 import — .*\(not counted: 4 in comments\/strings, 8 in docs \(\.md\)\)$/);
+  assert.match(hedgeOf(r), /^1 import\/export mention\(s\), not calls — counted in the risk .*\(not counted: 4 in comments\/strings, 8 in docs \(\.md\)\)$/);
 });
 
 test("a whole-literal string key still counts", async () => {

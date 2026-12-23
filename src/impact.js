@@ -410,7 +410,8 @@ async function constantDefs(store, root, include, symbol) {
 }
 
 /**
- * The one hedge explaining mentions that are counted but not confirmed as calls, or null when there is
+ * The one hedge explaining mentions that are counted but not confirmed as calls (import / export lines
+ * worded apart), or null when there is
  * none (comment/string/docs noise is not counted; a symbol with nothing but noise gets the zero-refs
  * hedge instead).
  * @param {Record<string, number>} kinds  unconfirmed mentions by kind
@@ -419,18 +420,22 @@ async function constantDefs(store, root, include, symbol) {
  * @returns {string|null}
  */
 function unconfirmedHedge(kinds, unclassified, notCounted) {
+  // import / export lines are expected, not a doubt: said apart from what needs a look
+  const lines = (kinds.import ?? 0) + (kinds.export ?? 0);
   let actionable = 0;
   for (const [k, c] of Object.entries(kinds)) if (!NOISE_KINDS.has(k)) actionable += c;
-  const total = actionable + unclassified;
-  if (total === 0) return null;
+  const total = actionable - lines + unclassified;
+  if (total + lines === 0) return null;
   const parts = Object.keys(KIND_LABELS)
-    .filter((k) => kinds[k])
+    .filter((k) => kinds[k] && k !== "import" && k !== "export")
     .map((k) => `${kinds[k]} ${KIND_LABELS[k]}`);
   // kinds not in the label table (defensive: a new kind must never vanish from the count)
   for (const k of Object.keys(kinds)) if (!NOISE_KINDS.has(k) && !(k in KIND_LABELS)) parts.push(`${kinds[k]} ${k}`);
   if (unclassified) parts.push(`${unclassified} not classified (no parser for the file type, unreadable, or beyond the ${CONFIRM_FILE_CAP}-file confirm cap)`);
   const tail = notCounted ? ` (not counted: ${notCounted})` : "";
-  return `${total} mention(s) couldn't be confirmed as calls: ${parts.join(", ")} — counted, not dropped (§7.2)${tail}`;
+  if (!total) return `${lines} import/export mention(s), not calls — counted in the risk (§7.2)${tail}`;
+  const also = lines ? `; plus ${lines} import/export mention(s), also counted` : "";
+  return `${total} mention(s) couldn't be confirmed as calls: ${parts.join(", ")} — counted, not dropped (§7.2)${also}${tail}`;
 }
 
 /**

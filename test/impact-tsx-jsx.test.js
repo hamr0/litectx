@@ -67,7 +67,7 @@ test("rendering a component is a confirmed call; the closing tag is not a second
     assert.deepEqual(r.callers.map((c) => `${c.path}:${c.line}`), ["App.tsx:6", "App.tsx:7"]);
     assert.equal(r.codeMentions, 3, "the import + 2 renders; not </Card>, not the \"./Card\" path");
     assert.deepEqual(r.importedBy, ["App.tsx"]);
-    assert.deepEqual(r.hedges.filter((h) => h.includes("confirmed as calls")).map((h) => /calls: (.*) — /.exec(h)?.[1]), ["1 import"]);
+    assert.deepEqual(r.hedges.filter((h) => /confirmed as calls|import\/export/.test(h)).map((h) => h.split(",")[0]), ["1 import/export mention(s)"]);
     assert.deepEqual((await ctx.impact("App")).callees, ["Card", "formatDate"]);
   });
 });
