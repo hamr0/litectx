@@ -645,8 +645,10 @@ dangerous (a false "isolated → safe" breaks hidden consumers). So:
   name counts when the whole literal is the name (`x["name"]`, event names), when it is joined into a
   path (`mock.patch("pkg.mod.name")`, `"pkg.mod:name"`, `"#name"`) or written as a call
   (`onclick="name()"`); in prose, and in a static `import` / `export … from` file specifier, it does not.
-  An inline `require()` / `import()` specifier counts, as an import (`app.use(require("./auth"))`), unless its
-  declarator already binds the name (`const auth = require("./auth")`, counted once). So does
+  An inline `require()` / `import()` specifier counts, as an import (`app.use(require("./auth"))`), unless the
+  same assignment already writes the name on its left side (`const auth = require("./auth")`,
+  `const { auth } = …`, `const { auth: a } = …`, `auth = …`: the line counts once). A specifier that only
+  contains the name (`require("lodash/get")` for `get`) still counts. So does
   anything that could not be classified: past the 300-file confirm cap, unreadable, unparsable, or a
   file type with no parser (`.vue`, `.svelte`, `.html` … from a custom `include`).
   Resolution is by **name only** (no receiver typing — that's the LSP we don't have), so a common

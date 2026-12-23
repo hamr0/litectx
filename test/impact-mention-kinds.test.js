@@ -293,3 +293,21 @@ test("a lazy import() specifier counts; a specifier whose binding already carrie
   const bound = await impactOf({ "Panel.js": lib, "app.js": ['const Panel = require("./Panel");', "module.exports = 1;"] }, "Panel");
   assert.equal(bound.refCount, 1, "the binding, not also the file path");
 });
+
+test("a specifier is not counted again when its assignment writes the name, in any left-side form", async () => {
+  const lib = ["module.exports = { auth: function auth() {} };"];
+  const forms = [
+    'const { auth } = require("./auth");',
+    'const { auth: a } = require("./auth");',
+    'const auth = require("./auth");',
+    'auth = require("./auth");',
+    '({ auth } = require("./auth"));',
+    'const { auth } = await import("./auth");',
+    'const { other } = require("./auth");', // does not write the name: the specifier is the use
+  ];
+  for (const line of forms) {
+    const r = await impactOf({ "auth.js": lib, "a.js": [line] }, "auth");
+    assert.equal(r.refCount, 1, `${line} ${JSON.stringify(r.hedges)}`);
+    assert.deepEqual(r.importedBy, ["a.js"], line);
+  }
+});

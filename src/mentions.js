@@ -64,17 +64,22 @@ const isSpecifier = (s) => {
   return (p?.type === "import_statement" || p?.type === "export_statement") && same(p.childForFieldName("source"), s);
 };
 
+// does `n` write `name` as an identifier: `name`, `{ name }`, `{ name: a }`, `{ a: name }`, `x.name`
+const writesName = (n, name) => (/identifier(_pattern)?$/.test(n.type) && n.text === name) || n.namedChildren.some((c) => writesName(c, name));
+
 // The kind of `s` as the specifier of a `require()` / `import()` call, null when it is not one. The call is
 // itself the use of the module (`app.use(require("./auth"))`, `lazy(() => import("./Auth"))`) → "import";
-// unless the same declarator binds `name` (`const auth = require("./auth")`), already counted → noise.
+// unless the same assignment writes `name` on its left side (`const auth = …`, `const { auth } = …`,
+// `auth = …`), already counted → noise.
 const callSpecifierKind = (s, name) => {
   const args = s.parent;
   const call = args?.type === "arguments" ? args.parent : null;
   if (!isImportCall(call)) return null;
   let v = call;
   while (v.parent?.type === "await_expression" || v.parent?.type === "member_expression") v = v.parent;
-  const bound = v.parent?.type === "variable_declarator" ? v.parent.childForFieldName("name")?.text : null;
-  return bound === name ? "string_text" : "import";
+  const p = v.parent;
+  const left = p?.type === "variable_declarator" ? p.childForFieldName("name") : p?.type === "assignment_expression" ? p.childForFieldName("left") : null;
+  return left && writesName(left, name) ? "string_text" : "import";
 };
 
 // `module.exports`, `module.exports.x`, `exports.x` — the target of a CommonJS export assignment
