@@ -701,8 +701,9 @@ dangerous (a false "isolated → safe" breaks hidden consumers). So:
 - **Markdown headings are not definitions.** A section titled like a symbol never appears under `defs`.
 - **A stale index does not drop callers.** Files changed since the last `index()` are re-chunked in
   memory (nothing is written) so definition line ranges match the disk, and a new function is found; a
-  hedge says `index is stale for <file> — definitions read from disk; run index`. A name with no indexed
-  definition is also looked for in files written since the last index.
+  hedge says `index is stale for <file> — definitions read from disk; run index`. Files not in the index
+  (written since, or untracked) that mention the name are searched too, also when it is already defined
+  elsewhere, so a second definition is not missed.
   While a cold build is running or was cut short (Ctrl+C / crash), `hedges[0]` says the index is
   incomplete and caller counts may be under-counted — run `index()` to finish it.
 

@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LiteCtx } from "../src/index.js";
@@ -59,4 +59,17 @@ test("a def in a file written since indexing is found; a removed or deleted def 
 
 test("a fresh index carries no stale hedge", async () => {
   await withRepo(async (ctx) => assert.deepEqual(stale(await ctx.impact("foo")), []));
+});
+
+test("a def in a file written since indexing is found even when the name is already indexed elsewhere", async () => {
+  await withRepo(async (ctx, w, root) => {
+    w("new.js", ["export function foo() {", "  return 3;", "}"]);
+    mkdirSync(join(root, "dist"));
+    w("dist/bundle.js", ["export function foo() {}"]); // build output outside git: not a definition
+    const r = await ctx.impact("foo");
+    assert.deepEqual(r.defs.map((d) => d.path), ["a.js", "new.js"]);
+    assert.match(stale(r)[0], /new\.js/);
+    const picked = await ctx.impact("foo", { file: "new.js" });
+    assert.deepEqual(picked?.defs, [{ path: "new.js", startLine: 0, endLine: 2 }]);
+  });
 });

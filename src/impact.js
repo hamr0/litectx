@@ -15,7 +15,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, extname, isAbsolute, normalize } from "node:path";
 import { isJsTs, langForExt } from "./langdef.js";
-import { diffFiles } from "./indexer.js";
+import { diffFiles, SKIP_DIRS } from "./indexer.js";
 import { analyzeBody, chunkFile, callSitesOf, callSitesAndMentions, moduleLinksOf, moduleConstants } from "./chunker.js";
 import { NOISE_KINDS, KIND_LABELS } from "./mentions.js";
 import { loadTsPaths, specResolvesTo } from "./tsalias.js";
@@ -415,10 +415,13 @@ async function currentDefs(store, root, include, symbol) {
     defs = defs.filter((d) => d.path !== path);
     await read(path, body);
   }
-  // unknown name: it may live in a file written since the last index
-  if (!defs.length && indexed.size) {
-    for (const path of rgListFiles(symbol, root, include, []).sort()) {
+  // a file written since the last index may define it too, whether or not the name is already known
+  if (indexed.size) {
+    const known = defs.length > 0;
+    for (const path of rgListFiles(symbol, root, include, [], true).sort()) {
       if (indexed.has(path) || !fmtOf(path)) continue;
+      // beside indexed definitions, build output the indexer would never take is not another one
+      if (known && path.split("/").some((dir) => SKIP_DIRS.has(dir))) continue;
       try {
         await read(path, readFileSync(join(root, path), "utf8"));
       } catch {
