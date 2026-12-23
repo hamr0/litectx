@@ -310,7 +310,12 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
     const shown = list.slice(0, 5).join(", ") + (list.length > 5 ? `, +${list.length - 5} more` : "");
     hedges.push(`${list.length} file(s) couldn't be parsed (${shown}) — their mentions are counted but calls not confirmed`);
   }
-  if (refCount === 0) {
+  const classes = await constructedClasses(root, symbol, defs);
+  if (classes) {
+    const names = classes.length ? classes.join(", ") : "its class";
+    hedges.push(`constructors are called through their class — run impact on the class name (${names})`);
+  }
+  if (refCount === 0 && !classes) {
     // The only dangerous act is a false "isolated". Hedge every such verdict (§7.2). A whole-literal
     // string (reflection / dynamic dispatch) is a code mention and can't reach here; comment, longer
     // string and docs mentions can, so the hedge names them.
@@ -341,6 +346,41 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
     callees: [...callees].sort(),
     hedges,
   };
+}
+
+const CONSTRUCTOR_NAMES = new Set(["__init__", "__new__", "constructor"]);
+const CLASS_TYPES = new Set(["class_definition", "class_declaration", "abstract_class_declaration"]);
+
+/**
+ * A constructor is never called by its own name, so no callers of it means nothing: name the classes to
+ * ask about instead. `null` when `symbol` is not a constructor of anything.
+ * @param {string} root
+ * @param {string} symbol
+ * @param {{ path: string, node_type: string, start_line: number, end_line: number }[]} defs
+ * @returns {Promise<string[]|null>} enclosing class names (empty when every such class is anonymous)
+ */
+async function constructedClasses(root, symbol, defs) {
+  if (!CONSTRUCTOR_NAMES.has(symbol)) return null;
+  const names = new Set();
+  let found = false;
+  for (const path of new Set(defs.map((d) => d.path))) {
+    let chunks;
+    try {
+      chunks = await chunkFile(path, readFileSync(join(root, path), "utf8"));
+    } catch {
+      continue; // gone or unreadable: nothing to name
+    }
+    for (const d of defs.filter((d) => d.path === path)) {
+      // the innermost class around the def
+      const cls = chunks
+        .filter((c) => CLASS_TYPES.has(c.nodeType) && c.startLine <= d.start_line && c.endLine >= d.end_line)
+        .sort((a, b) => b.startLine - a.startLine)[0];
+      if (!cls && d.node_type !== "method_definition") continue; // a plain function that shares the name
+      found = true;
+      if (cls?.symbol) names.add(cls.symbol);
+    }
+  }
+  return found ? [...names].sort() : null;
 }
 
 /**
