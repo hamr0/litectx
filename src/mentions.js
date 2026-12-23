@@ -56,6 +56,9 @@ export function isRequireValue(v) {
   return false;
 }
 
+// is `c` a `require()` / `import()` call
+export const isImportCall = (c) => c?.type === "call_expression" && ["require", "import"].includes(c.childForFieldName("function")?.text);
+
 const isSpecifier = (s) => {
   const p = s.parent;
   return (p?.type === "import_statement" || p?.type === "export_statement") && same(p.childForFieldName("source"), s);
@@ -67,7 +70,7 @@ const isSpecifier = (s) => {
 const callSpecifierKind = (s, name) => {
   const args = s.parent;
   const call = args?.type === "arguments" ? args.parent : null;
-  if (!call || !["require", "import"].includes(call.childForFieldName("function")?.text)) return null;
+  if (!isImportCall(call)) return null;
   let v = call;
   while (v.parent?.type === "await_expression" || v.parent?.type === "member_expression") v = v.parent;
   const bound = v.parent?.type === "variable_declarator" ? v.parent.childForFieldName("name")?.text : null;

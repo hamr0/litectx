@@ -127,7 +127,7 @@ it. It exposes **eight tools** — the CLI commands, 1:1:
 |---|---|---|
 | `index` | `force?` | Build/refresh the index (incremental; `force` = full rebuild, memory survives). |
 | `recall` | `query`, `kind?`, `n?` | Ranked search → scored **pointers** (grouped per kind, or flat with `kind`). Memory hits also carry `provenance` / `use` / `occurredAt` — context for you to weigh, **not** a ranking thumb. |
-| `impact` | `symbol` | Blast radius + low/med/high risk for a defined symbol. |
+| `impact` | `symbol`, `file?` | Blast radius + low/med/high risk for a defined symbol. |
 | `get` | `id` | Full body for a recall hit (memory verbatim, or file fresh from disk). |
 | `remember` | `id`, `text`, `kind?`, `by?` | Write a `fact`/`episode`/`doc`; upsert by id. |
 | `forget` | `id` \| `kind` \| `by` | Hard-delete written memory (bulk by kind/by). |

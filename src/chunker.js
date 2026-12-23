@@ -10,7 +10,7 @@
 
 import { fileURLToPath } from "node:url";
 import { isJsTs, LANGDEFS, langForExt } from "./langdef.js";
-import { classifyMention, isRequireValue } from "./mentions.js";
+import { classifyMention, isImportCall, isRequireValue } from "./mentions.js";
 import { dirname, join, extname } from "node:path";
 import Parser from "web-tree-sitter";
 
@@ -665,7 +665,7 @@ export async function callSitesAndMentions(format, body, name, mentions) {
 /** @param {any} n  the call a CJS / dynamic import binding comes from → its specifier, or null */
 function requireSource(n) {
   const v = n?.type === "await_expression" ? n.namedChild(0) : n;
-  if (v?.type !== "call_expression" || !["require", "import"].includes(v.childForFieldName("function")?.text)) return null;
+  if (!isImportCall(v)) return null;
   const arg = v.childForFieldName("arguments")?.namedChild(0);
   return arg?.type === "string" ? stringText(arg) : null;
 }
