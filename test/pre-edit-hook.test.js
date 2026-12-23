@@ -41,8 +41,8 @@ async function withRepo(fn) {
   }
 }
 
-function run(root, payload) {
-  const r = spawnSync("node", [HOOK], { input: JSON.stringify({ cwd: root, ...payload }), encoding: "utf8" });
+function run(root, payload, env = process.env) {
+  const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ cwd: root, ...payload }), encoding: "utf8", env });
   assert.equal(r.status, 0, "never blocks");
   return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
 }
@@ -170,5 +170,29 @@ test("symbols past the sweep cap are named as not checked, never silently droppe
     const edits = names.map((_, i) => ({ old_string: `return ${i};`, new_string: "return 0;" }));
     const multi = run(root, { tool_name: "MultiEdit", tool_input: { file_path, edits } });
     assert.match(multi.additionalContext, /1 more symbol\(s\) not checked: fn9\./);
+  });
+});
+
+test("checked symbols ranked past the three shown are named, not dropped", async () => {
+  const names = Array.from({ length: 5 }, (_, i) => `fn${i}`);
+  const lib = names.flatMap((n, i) => [`export function ${n}() {`, `  return ${i};`, "}"]);
+  const use = [`import { ${names} } from "./lib.js";`, ...names.flatMap((n, i) => Array(5 - i).fill(`${n}();`))];
+  await withFiles({ "lib.js": lib, "use.js": use }, async (root) => {
+    const content = lib.join("\n").replace(/return (\d);/g, "return $1 + 1;") + "\n";
+    const msg = run(root, { tool_name: "Write", tool_input: { file_path: join(root, "lib.js"), content } }).additionalContext;
+    assert.match(msg, /2 more checked, not shown: fn3 \([A-Z]+, \d+ refs\), fn4 \([A-Z]+, \d+ refs\)\./);
+    assert.doesNotMatch(msg, /not checked/);
+  });
+});
+
+test("when impact() fails (no ripgrep) the hook says so and names every symbol, still allowing the edit", async () => {
+  const names = Array.from({ length: 10 }, (_, i) => `fn${i}`);
+  const lib = names.flatMap((n, i) => [`export function ${n}() {`, `  return ${i};`, "}"]);
+  await withFiles({ "lib.js": lib }, async (root) => {
+    const content = lib.join("\n").replace(/return (\d);/g, "return $1 + 1;") + "\n";
+    const env = { ...process.env, PATH: join(root, "no-bin") };
+    const out = run(root, { tool_name: "Write", tool_input: { file_path: join(root, "lib.js"), content } }, env);
+    assert.equal(out.permissionDecision, "allow");
+    assert.match(out.additionalContext, /the check failed \(ripgrep \(rg\) is not on PATH\)\. 10 symbol\(s\) not checked: fn0, .*, \+2 more\./);
   });
 });

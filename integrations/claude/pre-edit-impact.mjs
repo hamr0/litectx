@@ -117,18 +117,22 @@ if (!symbols.size) bail();
 
 const ctx = new LiteCtx({ root: repoRoot(cwd) });
 const found = [];
-let unchecked = []; // symbols past the sweep cap: said, never silently dropped
+let unchecked = []; // symbols not assessed (past the sweep cap, or the check failed): said, never silently dropped
+let failure = "";
 try {
   if (ctx.size() > 0) {
     const cap = tool === "Write" ? MAX_CANDIDATES : MAX_SYMBOLS * 3;
-    unchecked = [...symbols].slice(cap);
+    unchecked = [...symbols];
     for (const sym of [...symbols].slice(0, cap)) {
       const r = await ctx.impact(sym, { file: relative(ctx.root, file) });
+      unchecked.shift();
       if (r && (tool !== "Write" || r.refCount > 0 || r.mentions > 0)) found.push(r);
     }
   }
-} catch {
-  // ripgrep missing, parse error, etc. — surface nothing rather than break the edit
+} catch (e) {
+  // ripgrep missing, unreadable index, etc. — say so rather than read as clean; the edit is still allowed
+  failure = e?.code === "RIPGREP_MISSING" ? "ripgrep (rg) is not on PATH" : String(e?.message ?? e).split("\n")[0].slice(0, 120);
+  if (!unchecked.length) unchecked = [...symbols];
 }
 ctx.close();
 if (!found.length && !unchecked.length) bail();
@@ -150,9 +154,15 @@ const describe = (r) => {
 };
 
 const sections = found.slice(0, MAX_SYMBOLS).map(describe);
+const list = (names) => names.slice(0, 8).join(", ") + (names.length > 8 ? `, +${names.length - 8} more` : "");
+// checked, with something to show, but ranked past what is shown
+const rest = found.slice(MAX_SYMBOLS).filter((r) => r.refCount > 0 || r.mentions > 0);
+if (rest.length) {
+  sections.push(`⚠ litectx impact — ${rest.length} more checked, not shown: ${list(rest.map((r) => `${r.symbol} (${r.risk.toUpperCase()}, ${r.refCount} refs)`))}. Run impact on them.`);
+}
 if (unchecked.length) {
-  const names = unchecked.slice(0, 8).join(", ") + (unchecked.length > 8 ? `, +${unchecked.length - 8} more` : "");
-  sections.push(`⚠ litectx impact — ${unchecked.length} more symbol(s) not checked: ${names}. Run impact on them before relying on this.`);
+  const what = failure ? `the check failed (${failure}). ${unchecked.length} symbol(s)` : `${unchecked.length} more symbol(s)`;
+  sections.push(`⚠ litectx impact — ${what} not checked: ${list(unchecked)}. Run impact on them before relying on this.`);
 }
 
 process.stdout.write(
