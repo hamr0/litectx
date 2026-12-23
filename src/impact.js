@@ -142,12 +142,17 @@ export function riskBucket(n) {
  *   0-caller result would be a §7.2 false isolation (the one dangerous error), so we refuse.
  */
 export async function computeImpact(store, root, include, symbol, opts = {}) {
-  const indexedDefs = store.symbolDefs(symbol);
-  const allDefs = indexedDefs.length ? indexedDefs : await constantDefs(store, root, include, symbol);
+  const allDefs = store.symbolDefs(symbol);
   // tolerate an absolute or ./-prefixed path; defs are stored repo-relative
   const file = opts.file ? normalize(isAbsolute(opts.file) ? relative(root, opts.file) : opts.file) : null;
-  const defs = file ? allDefs.filter((d) => d.path === file) : allDefs;
-  if (!defs.length) return null;
+  let defs = file ? allDefs.filter((d) => d.path === file) : allDefs;
+  if (!defs.length) {
+    // no def-node (at all, or in the picked file): a module-level constant may still declare the name
+    const constants = await constantDefs(store, root, include, symbol);
+    defs = file ? constants.filter((d) => d.path === file) : constants;
+    if (!defs.length) return null;
+    allDefs.push(...(file ? constants.filter((d) => !allDefs.some((a) => a.path === d.path)) : constants));
+  }
 
   // every same-name def is a definition, not a usage — also the ones the `file` pick left out
   // A function bound to a name (`const save = () => api.save()`) is often a wrapper: a `.save` inside it is
@@ -321,7 +326,7 @@ export async function computeImpact(store, root, include, symbol, opts = {}) {
 }
 
 /**
- * `symbol` has no def-node: look for it as a module-level constant, on demand, in the indexed files
+ * `symbol` has no def-node (at all, or in the picked file): look for it as a module-level constant, on demand, in the indexed files
  * that mention it. Def rows shaped like {@link import("./store.js").Store#symbolDefs}.
  * @param {import("./store.js").Store} store
  * @param {string} root

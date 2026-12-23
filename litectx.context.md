@@ -1507,7 +1507,7 @@ ranges, stored in a `nodes` table:
   value named by its binding (`const f = () => {}`, `let f = async function () {}`, a class field
   `handle = () => {}`, `exports.f = …` / `module.exports.f = …`); and a module-level constant (JS/TS
   `const|let|var X = …`, Python `X = …`), which `impact()` looks up on demand, only when no other
-  definition has that name. Not definitions: `require()` bindings, other member assignments
+  definition has that name (or none is in the `file` you pick). Not definitions: `require()` bindings, other member assignments
   (`obj.f = () => {}` patches someone else's name), object-literal properties, and wrapped values inside a
   function (`const cb = useCallback(() => {}, [])`). Constants are not chunks, so the pre-edit hook
   says nothing for an edit to one. Bound names add no term weight to recall.

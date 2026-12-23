@@ -164,3 +164,19 @@ test("recall's symbol-name boost lists declared names only", () => {
   assert.equal(boosted("lib.js"), "Box");
   assert.equal(boosted("types.ts"), "Panel");
 });
+
+test("opts.file finds the constant in that file when another file defines the name as a function", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "litectx-bound-file-"));
+  mkdirSync(join(dir, ".git"));
+  writeFileSync(join(dir, "a.js"), "export const Button = wrap((p) => p);\n");
+  writeFileSync(join(dir, "b.js"), "function Button() {}\nButton();\n");
+  const c = new LiteCtx({ root: dir });
+  try {
+    await c.index();
+    const r = await c.impact("Button", { file: "a.js" });
+    assert.deepEqual(r?.defs.map((d) => d.path), ["a.js"]);
+  } finally {
+    c.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
