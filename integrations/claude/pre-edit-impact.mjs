@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Optional Claude Code PreToolUse hook (Edit, MultiEdit, Write) — surfaces litectx `impact()` (blast radius + a
 // low/med/high risk bucket) for the symbol being edited, as `additionalContext`. Claude reads it
-// together with the edit's result, so after the edit has run, not before it. Edit/MultiEdit: the symbol enclosing each edit. Write over an EXISTING file: the
-// symbols whose definition the new content changes or removes (a few, highest blast radius first). This is the LSP-free replacement for an aurora-LSP pre-edit check: same
-// idea (warn about touching a high-fan-in symbol), but the reference count comes from litectx's
+// together with the edit's result, so after the edit has run, not before it. Edit/MultiEdit: the symbol
+// enclosing each edit. Write over an EXISTING file: the symbols whose definition the new content changes or
+// removes (a few, highest blast radius first). This is the LSP-free replacement for an aurora-LSP pre-edit
+// check: same idea (warn about touching a high-fan-in symbol), but the reference count comes from litectx's
 // ripgrep + tree-sitter resolution, no language server.
 //
 // Opt-in and self-contained: nothing in the library depends on this file (see ../README in
@@ -118,11 +119,12 @@ if (tool === "Write") {
 }
 if (!symbols.size) bail();
 
-const ctx = new LiteCtx({ root: repoRoot(cwd) });
+let ctx;
 const found = [];
 let unchecked = []; // symbols not assessed (past the sweep cap, or the check failed): said, never silently dropped
 let failure = "";
 try {
+  ctx = new LiteCtx({ root: repoRoot(cwd) }); // opens the index: throws on a corrupt or unreadable one
   if (ctx.size() > 0) {
     const cap = tool === "Write" ? MAX_CANDIDATES : MAX_SYMBOLS * 3;
     unchecked = [...symbols];
@@ -137,7 +139,11 @@ try {
   failure = e?.code === "RIPGREP_MISSING" ? "ripgrep (rg) is not on PATH" : String(e?.message ?? e).split("\n")[0].slice(0, 120);
   if (!unchecked.length) unchecked = [...symbols];
 }
-ctx.close();
+try {
+  ctx?.close();
+} catch {
+  // a broken index must not cost the report built above
+}
 if (!found.length && !unchecked.length) bail();
 found.sort((a, b) => b.refCount - a.refCount);
 

@@ -196,3 +196,17 @@ test("when impact() fails (no ripgrep) the hook says so and names every symbol, 
     assert.match(out.additionalContext, /the check failed \(ripgrep \(rg\) is not on PATH\)\. 10 symbol\(s\) not checked: fn0, .*, \+2 more\./);
   });
 });
+
+test("a corrupt index.db is reported as a failed check, not a crash", async () => {
+  await withRepo(async (root) => {
+    for (const f of ["index.db-wal", "index.db-shm"]) rmSync(join(root, ".litectx", f), { force: true });
+    writeFileSync(join(root, ".litectx", "index.db"), "not a database\n".repeat(500));
+    const payload = { cwd: root, tool_name: "Edit", tool_input: { file_path: join(root, "lib.js"), old_string: "return 1;", new_string: "return 9;" } };
+    const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), encoding: "utf8" });
+    assert.equal(r.status, 0);
+    assert.equal(r.stderr, "");
+    const out = JSON.parse(r.stdout).hookSpecificOutput;
+    assert.equal(out.permissionDecision, undefined);
+    assert.match(out.additionalContext, /the check failed \(.+\)\. 1 symbol\(s\) not checked: alpha\./);
+  });
+});
