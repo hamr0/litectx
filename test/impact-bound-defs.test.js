@@ -199,3 +199,23 @@ test("opts.file finds the constant in that file when another file defines the na
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a call inside a nameless callback is attributed to the named function around it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "litectx-bound-cb-"));
+  mkdirSync(join(dir, ".git"));
+  writeFileSync(join(dir, "a.js"), "export function target() {}\n");
+  writeFileSync(join(dir, "b.js"), `import { target } from "./a.js";
+export class Runner { runAll(items) { return items.map((x) => target(x)); } }
+export function process(list) { list.forEach(function (y) { target(y); }); }
+[1].forEach(() => target());
+`);
+  const c = new LiteCtx({ root: dir });
+  try {
+    await c.index();
+    const r = await c.impact("target");
+    assert.deepEqual(r?.callers.map((x) => x.symbol), ["runAll", "process", null]);
+  } finally {
+    c.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -485,12 +485,12 @@ function calleeNode(n) {
   return n.childForFieldName(n.type === "new_expression" ? "constructor" : "function");
 }
 
-// nearest enclosing def-node name for a call site (its caller symbol), or null at module top level.
+// nearest NAMED enclosing def for a call site (its caller symbol), or null at module top level. A nameless
+// def-node (a callback `x => f(x)`) is passed over: the caller is the function it sits in.
 function enclosingDef(node, defTypes) {
   for (let p = node.parent; p; p = p.parent) {
-    if (defTypes.has(p.type)) {
-      return symbolName(p);
-    }
+    const name = defTypes.has(p.type) ? symbolName(p) : null;
+    if (name) return name;
   }
   return null;
 }
