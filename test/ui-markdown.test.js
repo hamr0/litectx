@@ -153,34 +153,38 @@ test("replaceLinks: the !?[text](url) scanner, strict (inline links) and non-str
   assert.deepEqual(seen, [["![t](u)", "t", "u"]]);
 });
 
-/** best of 3 wall-clock ms for one render (min cuts scheduler/load noise) @param {string} src */
-function best(src) {
-  let m = Infinity;
-  for (let i = 0; i < 3; i++) {
-    const t = performance.now();
-    renderMd(src);
-    m = Math.min(m, performance.now() - t);
-  }
-  return m;
+/** wall-clock ms for one render @param {string} src */
+function ms(src) {
+  const t = performance.now();
+  renderMd(src);
+  return performance.now() - t;
 }
 
 /**
  * Pairwise perf check: render `hostile` repeated to ~n chars against `ok` (well-formed, same size and kind) repeated alike.
- * Same rendering work on both sides, so a loaded box slows them equally; a ratio over 4 means the hostile input costs more per
- * char than the well-formed one (the old quadratic/cubic code was 8x to 50x+ at these sizes).
- * @param {string} bad @param {string} ok @param {number} n
+ * A ratio over 4 means the hostile input costs more per char than the well-formed one (the old quadratic/cubic code was
+ * 8x to 50x+ at these sizes). Each side keeps its fastest sample, and the two are sampled alternately so a load spike
+ * cannot hit one side only. A healthy run takes 3 pairs; more are taken (up to 15) only while over the limit, and none
+ * once it is 4x past the limit, so a real regression still fails quickly.
+ * @param {string} bad @param {string} ok @param {number} n @param {number} [floor] ms the well-formed time is raised to
  */
-function assertPairwise(bad, ok, n) {
-  const hostile = best(bad.repeat(Math.ceil(n / bad.length)));
-  const closed = best(ok.repeat(Math.ceil(n / ok.length)));
-  assert.ok(hostile < 4 * Math.max(closed, 2), `${JSON.stringify(bad)}: ${hostile.toFixed(1)} ms vs well-formed ${closed.toFixed(1)} ms`);
+function assertPairwise(bad, ok, n, floor = 2) {
+  const hostileSrc = bad.repeat(Math.ceil(n / bad.length));
+  const okSrc = ok.repeat(Math.ceil(n / ok.length));
+  let hostile = Infinity, closed = Infinity, limit = 0;
+  for (let i = 1; i <= 15; i++) {
+    hostile = Math.min(hostile, ms(hostileSrc));
+    closed = Math.min(closed, ms(okSrc));
+    limit = 4 * Math.max(closed, floor);
+    if (i >= 3 && (hostile < limit || hostile > 4 * limit)) break;
+  }
+  assert.ok(hostile < limit, `${JSON.stringify(bad)}: ${hostile.toFixed(1)} ms vs well-formed ${closed.toFixed(1)} ms`);
 }
 
 test("perf: a heading line with a long whitespace run costs about the same as a plain one of equal size (was cubic: 1500 spaces ~1.5 s)", () => {
-  // relative, not absolute: a loaded box slows both sides alike. Old code is ~1000x the plain line, new ~1x.
-  const plain = best("# a" + "b".repeat(1500) + "x");
-  const spaced = Math.max(best("# a" + " ".repeat(1500) + "x"), best("## a" + " ".repeat(1500) + "x ##"));
-  assert.ok(spaced < 25 * Math.max(plain, 4), `spaced ${spaced.toFixed(1)} ms vs plain ${plain.toFixed(1)} ms`);
+  const ws = " ".repeat(1500), plain = "# a" + "b".repeat(1500) + "x";
+  assertPairwise("# a" + ws + "x", plain, 1);
+  assertPairwise("## a" + ws + "x ##", plain, 1);
 });
 
 test("headings: closing # run and surrounding space are stripped", () => {
@@ -210,11 +214,7 @@ test("perf: an unclosed span in a large input costs about the same as the well-f
   // that does the same rendering work, so a loaded box slows both sides alike. Scanner ~1x or less; the bounded-regex code was 7x (links) to 50x (*a).
   const N = 200000;
   const pairs = [["[", "[a](b) "], ["![", "![a](b) "], ["[a](", "[a](b) "], [" *a", " *a* "], [" _a_a", " _a_ "], ["**a", "**a** "]];
-  for (const [bad, ok] of pairs) {
-    const hostile = best(bad.repeat(N / bad.length));
-    const closed = best(ok.repeat(N / ok.length));
-    assert.ok(hostile < 4 * Math.max(closed, 4), `${JSON.stringify(bad)}: ${hostile.toFixed(1)} ms vs well-formed ${closed.toFixed(1)} ms`);
-  }
+  for (const [bad, ok] of pairs) assertPairwise(bad, ok, N, 4);
 });
 
 test("lists and headings: output of the linear rewrite (nested open/close, tag-stripped slug)", () => {

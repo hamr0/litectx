@@ -16,7 +16,7 @@ export const COMPRESS_LEVELS = ["verbatim", "signature", "drop"];
 /**
  * @typedef {Object} CompressNode
  * @property {string} text             the symbol's source text (a chunk body)
- * @property {string} [format]         "py" | "js" | "ts" | … — needed for `signature`/`drop` extraction
+ * @property {string} [format]         "py" | "js" | "ts" | "tsx" | … — needed for `signature`/`drop` extraction
  * @property {string|null} [symbol]    the chunk's symbol name, used for the `drop` marker when present
  */
 

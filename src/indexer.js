@@ -8,7 +8,7 @@ import { lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, extname, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const SKIP_DIRS = new Set(["node_modules", ".git", ".litectx", "dist", "build", "coverage", ".venv", "__pycache__"]);
+export const SKIP_DIRS = new Set(["node_modules", ".git", ".litectx", "dist", "build", "coverage", ".venv", "__pycache__"]);
 
 /** @type {number | null} */
 let stampCache = null;
@@ -43,15 +43,21 @@ export function indexStamp() {
   return stampCache;
 }
 
+/** File extensions indexed when the config gives no `include`. */
+export const DEFAULT_INCLUDE = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx", ".py", ".pyi", ".md"];
+
 // extension → format tag (and, via the tag, kind). Routing is by extension only (§6).
 const FORMAT = {
   ".ts": "ts",
-  ".tsx": "ts",
+  ".tsx": "tsx",
+  ".mts": "ts",
+  ".cts": "ts",
   ".js": "js",
   ".mjs": "js",
   ".cjs": "js",
   ".jsx": "js",
   ".py": "py",
+  ".pyi": "py",
   ".md": "md",
 };
 

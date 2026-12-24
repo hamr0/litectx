@@ -18,7 +18,7 @@ function hookSpecs(pkg = pkgDir()) {
   const dir = join(pkg, "integrations", "claude");
   return [
     { event: "SessionStart", matcher: "", file: "warm-index.sh", script: join(dir, "warm-index.sh"), command: q(join(dir, "warm-index.sh")) },
-    { event: "PreToolUse", matcher: "Edit", file: "pre-edit-impact.mjs", script: join(dir, "pre-edit-impact.mjs"), command: `node ${q(join(dir, "pre-edit-impact.mjs"))}` },
+    { event: "PreToolUse", matcher: "Edit|MultiEdit|Write", file: "pre-edit-impact.mjs", script: join(dir, "pre-edit-impact.mjs"), command: `node ${q(join(dir, "pre-edit-impact.mjs"))}` },
   ];
 }
 
@@ -78,7 +78,27 @@ function mcpEntry() {
   }
 }
 
-/** What `litectx status` / the menu banner report about Claude. @returns {{ mcp: boolean, warm: boolean, preEdit: boolean }} */
+/**
+ * Does a hook `matcher` fire for `tool`, as Claude Code reads it: missing, empty or `*` is every tool; a
+ * plain name or `|` / `,` list is exact names; anything else is a regex.
+ * @param {unknown} matcher @param {string} tool
+ */
+function matcherCovers(matcher, tool) {
+  if (matcher === undefined || matcher === null || matcher === "" || matcher === "*") return true;
+  const m = String(matcher);
+  if (/^[\w\s,|-]*$/.test(m)) return m.split(/[|,]/).some((name) => name.trim() === tool);
+  try {
+    return new RegExp(m).test(tool);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What `litectx status` / the menu banner report about Claude. `preEditMissing`: the edit tools no matcher
+ * of a wired pre-edit hook covers (an install from before the matcher was widened has `Edit` only).
+ * @returns {{ mcp: boolean, warm: boolean, preEdit: boolean, preEditMissing: string[] }}
+ */
 export function claudeState() {
   /** @type {any} */
   let s = null;
@@ -87,8 +107,10 @@ export function claudeState() {
   } catch {
     // malformed settings: report nothing wired
   }
-  const has = (/** @type {string} */ event, /** @type {string} */ file) => (s?.hooks?.[event] ?? []).some((/** @type {Group} */ g) => (g?.hooks ?? []).some((h) => isOurs(h, file)));
-  return { mcp: mcpEntry() !== null, warm: has("SessionStart", "warm-index.sh"), preEdit: has("PreToolUse", "pre-edit-impact.mjs") };
+  const groups = (/** @type {string} */ event, /** @type {string} */ file) => /** @type {Group[]} */ ((s?.hooks?.[event] ?? []).filter((/** @type {Group} */ g) => (g?.hooks ?? []).some((h) => isOurs(h, file))));
+  const pre = groups("PreToolUse", "pre-edit-impact.mjs");
+  const preEditMissing = pre.length ? ["Edit", "MultiEdit", "Write"].filter((tool) => !pre.some((g) => matcherCovers(g.matcher, tool))) : [];
+  return { mcp: mcpEntry() !== null, warm: groups("SessionStart", "warm-index.sh").length > 0, preEdit: pre.length > 0, preEditMissing };
 }
 
 /** @param {any} s @param {string} pkg @returns {boolean} true if it changed anything */
@@ -109,8 +131,15 @@ function addHooks(s, pkg) {
         if (seen) {
           hs.splice(i--, 1); // a duplicate litectx entry
           changed = true;
+        } else if (sp.matcher && groups[gi].matcher !== sp.matcher && hs.length > 1) {
+          hs.splice(i--, 1); // an older matcher shared with someone else's hook: move ours to a group of its own (below)
+          changed = true;
         } else {
           seen = true;
+          if (sp.matcher && groups[gi].matcher !== sp.matcher) {
+            groups[gi].matcher = sp.matcher; // ours alone in an older-matcher group (e.g. "Edit"): widen it
+            changed = true;
+          }
           if (hs[i].command !== sp.command) {
             hs[i].command = sp.command; // same entry, new install path
             changed = true;

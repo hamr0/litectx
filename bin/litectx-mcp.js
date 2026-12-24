@@ -112,7 +112,10 @@ const TOOLS = [
       "Blast radius for a symbol defined in the indexed repo: callers (called-by), callees, reference count, and a low/med/high change-risk bucket. Use before modifying a function to see what depends on it.",
     inputSchema: {
       type: "object",
-      properties: { symbol: { type: "string", description: "function/class name as defined in the code" } },
+      properties: {
+        symbol: { type: "string", description: "function/class name as defined in the code" },
+        file: { type: "string", description: "optional repo-relative file: assess only the definition in that file when several share the name" },
+      },
       required: ["symbol"],
     },
   },
@@ -172,8 +175,8 @@ async function callTool(name, a) {
   if (name === "recent") return JSON.stringify(ctx.recentActivity({ days: a.days, limit: a.limit }), null, 1);
   if (name === "promotions") return JSON.stringify(a.threshold ? ctx.promotionCandidates(a.threshold) : ctx.promotionCandidates(), null, 1);
   if (name === "impact") {
-    const r = await ctx.impact(a.symbol);
-    if (!r) throw new Error(`'${a.symbol}' is not defined in the index — run the index tool, or check the name`);
+    const r = await ctx.impact(a.symbol, { file: a.file });
+    if (!r) throw new Error(`'${a.symbol}' is not defined${a.file ? ` in ${a.file}` : ""} in the index — run the index tool, or check the name`);
     return JSON.stringify(r, null, 1);
   }
   if (name === "remember") {

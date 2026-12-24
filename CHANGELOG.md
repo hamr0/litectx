@@ -5,11 +5,61 @@ All notable changes to this project are documented here, following
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
-## [Unreleased]
+## [0.44.0] - 2026-12-24
+
+**Upgrading from 0.43.x**
+
+- **The first `index()` after upgrading does one full re-index.**
+- **`impact()` numbers can read lower or higher:** risk now counts code only, and a number of missed callers and definitions are fixed.
+- **You may see edit permission prompts you didn't before.** Run `litectx update`, then `litectx setup`.
+- **The optional `mammoth` peer (DOCX ingest) now starts at `^1.13.0`.**
+
+### Security
+
+- **The optional `mammoth` peer (DOCX ingest) now starts at `^1.13.0`.** 1.12.2 and older have GHSA-fp33-4hh4-xjj5: a DOCX of a few KB with a crafted embedded style map could freeze `ingest()`, and the process with it, for seconds or longer. If you have an older `mammoth` installed, run `npm i mammoth@^1.13.0`, otherwise npm may stop with ERESOLVE. The newer `mammoth` backslash-escapes more punctuation (link targets; in 1.13.1 also `<`, `>` and `&`), so the stored text of a DOCX ingested again can differ in those backslashes; the words searched are the same.
+
+### Changed
+
+- **The pre-edit hook no longer skips your edit permission prompt.** Since v0.4.0 it answered `permissionDecision: "allow"` for the edits it reported on, which in Claude Code approves the edit without asking you. It now only adds its warning, so **you may see edit prompts you didn't before**. The hook runs from the installed package, so updating litectx (`litectx update`) delivers this. **Also re-run `litectx setup`:** an existing `"matcher": "Edit"` entry stays until you do, so `MultiEdit` and `Write` are not checked before that.
+- **`impact()` risk now counts code only.** `refCount` is `max(confirmed, codeMentions)` instead of `max(confirmed, mentions)`: comments, docstrings, plain string text and docs/config files (`.md`) are shown but no longer counted, so **a symbol may read lower than before**. String keys, names in a JSDoc `{type}` expression or a Python forward-reference annotation (`"list[Foo]"`, `"Foo | None"`) and anything that could not be classified still count. A symbol whose only mentions are noise is still hedged ("no code references … NOT a confirmed isolation"). Inside a string the name counts when it is the whole literal, joined into a path (`mock.patch("pkg.mod.name")`, `"pkg.mod:name"`, `"#name"`) or written as a call (`onclick="name()"`); prose and static `import` / `export … from` file specifiers do not. An inline `require()` / `import()` specifier counts, as an import (`app.use(require("./auth"))`, `lazy(() => import("./Auth"))`), unless the same assignment already writes the name on its left side (`const auth = …`, `const { auth } = …`, `const { auth: a } = …`, `auth = …`), so that line counts once. Only prose files (`.md`, `.markdown`, `.rst`, `.txt`) count as docs: other file types with no parser (`.vue`, `.html` from a custom `include`) stay counted. `mentions` is unchanged; new `Impact.codeMentions`; the CLI and hook header read `(confirmed N / code N / mentions N)`. The unconfirmed-mentions hedge ends `(not counted: …)`, and when everything else was confirmed that note is a line of its own. Docs files no longer use up the 300-file confirm cap, and files are confirmed in path order, so which ones fall past the cap is stable.
+- **Dependencies:** the optional peer range for `@huggingface/transformers` stays at `^4.3.2`. 4.2.0 was tried and runs, but gives slightly different vectors on long files (cosine about 0.997 to 0.999 against 4.3.2), so it isn't claimed as supported. If you are on 4.2.x, upgrade (`npm i @huggingface/transformers@^4.3.2`), otherwise npm can stop with ERESOLVE.
+
+### Fixed
+
+- `impact()`: a use on the same line as the definition (`const size = (p) => p.length; export const total = size([1]);`, or a module constant) was taken for the definition itself and read as 0 refs, low. Only the definition's own span and its doc comment are left out now, to the column, **so some symbols read higher**.
+- Pre-edit hook: an `Edit` assessed only one symbol, picked by line patterns, so it reported the wrong one (with its lower risk) for edits inside constructors (now the class), under multi-line signatures and in TS methods with return types, and missed the others when an edit spanned two functions, used `replace_all`, or started above the function it changes. It now picks symbols with the indexer's chunker on the file's current content and assesses the one on the first line of each `old_string` and every other symbol the edit changes or removes; an edit in a local arrow helper reports the helper and the enclosing function. Known gap: a multi-line `old_string` with LF line ends does not match a CRLF file, so that edit is not assessed.
+- `litectx status` said the pre-edit hook was wired without reading its matcher. An older `"matcher": "Edit"` entry now reads "no", names the edit tools it misses, and points to `litectx setup` (the menu banner says "partly set up").
+- Pre-edit hook: the HIGH IMPACT line no longer says "review the callers above before editing": Claude reads it after the edit has run.
+- Pre-edit hook: a corrupt or unreadable `.litectx/index.db` crashed it (exit 1, stack trace); it now says the check failed and why.
+- `litectx ui`: "already added as …" no longer reappears as a search error after the sources panel is closed.
+- `litectx ui`: the idle status check no longer rebuilds an unchanged filter line, so a chip keeps keyboard focus.
+- `impact()`: JS/TS generator functions (`function*`, `async function*`, generator expressions) read "not defined"; they are definitions and chunks now. **The upgrade triggers one full re-index.**
+- `impact()`: a call inside a callback lost the name of the enclosing function in `called-by`.
+- `impact()` on `__init__`, `__new__` or `constructor` called a class that is plainly constructed a "review candidate"; it now says to run impact on the class name and names the classes.
+- `impact()`: markdown headings were listed as definitions (and callees).
+- `impact()`: a call on another receiver inside a same-named def (`self._db.close()` in `close`, `this.inner.run()` in `run`, `super().name()`) was dropped as recursion. Only `name()`, `this.name()` and `self.name()` are still excluded; some tree recursion (`n.next.walk()`) is now over-counted, **so some symbols read higher**.
+- `impact()`: a sweep cut off by the output buffer is hedged instead of silent; outside git, `node_modules` is not swept.
+- `.mts`, `.cts` and `.pyi` files were neither indexed nor searched for callers.
+- `impact()` returned "not defined" (and the pre-edit hook stayed silent) for functions bound to a name (`const f = () => {}`, class-field arrows, `exports.f = function`), TS `enum` and `abstract class`, and module-level constants. All are definitions now; constants are looked up on demand. Because such a definition itself (its own span, not the rest of its line) is no longer counted as a mention, and same-name locals now count as definitions, `refCount` can read lower for a name that also has one. `enum` and `abstract class` now get chunks of their own, so a recall pointer into such a file can show their name and line range where it showed a wider one before; their names get no ranking boost, nor do bound names. A pointer's label can now show the bound name instead of `arrow_function`. **The upgrade triggers one full re-index.**
+- `impact()` missed callers in hidden directories (`.github/scripts/`) and in tracked files that `.gitignore` matches: the sweep now covers every indexed file.
+- `impact()` lost calls made under another name (only a rename through a barrel was followed), reading low: renamed imports (JS, Python `from m import f as g`, CJS `{ f: g }`), CJS `const g = require("m").f` (also `(await import("m")).f`), a default import named differently from `export default f`, `export { a as b }`, `export default x`, `module.exports = x`, and a package `__init__` alias. These are confirmed callers now, tagged with `alias`; multi-hop barrels are followed.
+- `impact()` on a stale index dropped real callers that had moved onto the old definition lines, said "not defined" for a new function, and missed a new file's definition of a name already indexed elsewhere. Changed files are now read from disk (nothing is written), with an `index is stale for …` hedge; a definition in a file git does not track (never indexed) gets a `not tracked by git: …` hedge instead: only git-tracked files are indexed, so `git add` a new file and then run index; ignored files, submodules and nested repos stay unindexed.
+- **`.tsx` and `.jsx` files were invisible** to `impact()` and `recall()` (not in the default `include`), so a function used only from components read as 0 callers / low risk with no hedge. Both are now indexed; `.tsx` has its own `format: "tsx"` and grammar (vendored `tree-sitter-tsx.wasm`, +2.4 MB). A JSX render (`<Widget />`, `<Widget>…</Widget>`) counts as a confirmed call of `Widget`; its closing tag is not counted again. **The upgrade triggers one full re-index.** A custom `include` is unchanged: add `.tsx` / `.jsx` to it yourself.
+- `impact()`: JS/TS `new Foo()` (`new_expression`) now counts as a confirmed call of `Foo` — a class only ever constructed read as many mentions and zero confirmed callers.
+- The chunker never freed its tree-sitter trees (`tree.delete()`): they live on the WASM heap, which the GC does not reclaim. About 1,100 `callSitesOf` calls on a 175 KB file grew the heap to ~2 GB and the runtime hit `Aborted()`; every later call then silently returned no call sites — an UNDER-count of `impact()` callers. All parse sites now free their trees; 5,000 calls hold at ~120 MB.
+
+### Added
+
+- `impact()`: `importedBy` — repo-relative files that import the symbol (called or not, incl. via a barrel alias), sorted, def file excluded; it reads the import graph too, so namespace, module-object (`const m = require()`), default and renamed importers are listed. CLI prints `imported-by` lines (capped like `called-by`); the MCP tool returns it in the result.
+- `impact(symbol, { file })` / `litectx impact <symbol> --file <path>` / MCP `file`: assess one of several same-name definitions. Callers stay name-based (never dropped); a hedge names the other definitions. Several definitions without `file` get the same kind of hedge.
+- `impact()`: a hedge names files that failed to parse during caller confirmation (`N file(s) couldn't be parsed (…) — their mentions are counted but calls not confirmed`).
+- Pre-edit hook (`integrations/claude/pre-edit-impact.mjs`) also runs on `MultiEdit` and on `Write` over an existing file (the symbols the new content changes or removes). It shows up to 3 symbols, highest blast radius first, with their `imported-by` files. It assesses at most 9 symbols for `Edit`/`MultiEdit` and 8 for `Write` and names the ones past that as not checked; a checked symbol ranked past the 3 is named when it has a reference or a mention, or sits on the first line of an `old_string`. If the check itself fails, e.g. no `rg`, it says so and why. `litectx setup` now installs the matcher `Edit|MultiEdit|Write` and upgrades an older `Edit`-only entry in place (a group shared with another hook is split, leaving that hook's matcher untouched). `litectx status` label updated.
+- `impact()`: one hedge now explains mentions that are counted but not confirmed as calls, by kind (`8 mention(s) couldn't be confirmed as calls: 5 passed as a value, 3 string key — counted, not dropped (§7.2); plus 4 import/export mention(s), also counted (not counted: 40 in comments/strings)`), also when other callers were confirmed. CommonJS and `export default` export lines are labelled `export`, not "passed as a value"; import/export lines are worded apart from unconfirmed calls.
 
 ### Docs
 
 - `litectx.context.md`: the `writeGate` docs warn that bareguard ≥ 0.40 has closed defaults — a Gate without `"memory.write"` in `tools.allowlist` (and no `humanChannel`) denies every `remember()` with `WriteDeniedError`.
+- `litectx.context.md` / `primitives.json`: `lc.indexed` throws after `close()` (they said it never throws); how re-adding an already listed folder behaves in the search page.
 
 ### Internal (validation — `poc/` + CI; not part of the shipped package)
 

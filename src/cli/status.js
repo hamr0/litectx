@@ -48,8 +48,8 @@ export async function uiLine() {
 /** @returns {"yes" | "partial" | "no"} */
 export function claudeSummary() {
   const c = claudeState();
-  const n = [c.mcp, c.warm, c.preEdit].filter(Boolean).length;
-  return n === 3 ? "yes" : n === 0 ? "no" : "partial";
+  const n = [c.mcp, c.warm, c.preEdit && !c.preEditMissing.length].filter(Boolean).length;
+  return n === 3 ? "yes" : n === 0 && !c.preEdit ? "no" : "partial";
 }
 
 /**
@@ -141,7 +141,7 @@ export async function statusLines(path) {
     bold("Claude:"),
     `  MCP registered: ${y(c.mcp)}`,
     `  warm-index hook (SessionStart): ${y(c.warm)}`,
-    `  pre-edit impact hook (PreToolUse:Edit): ${y(c.preEdit)}`,
-    ...(c.mcp && c.warm && c.preEdit ? [] : [`  → run ${cyan("litectx setup")} to wire them`]),
+    `  pre-edit impact hook (PreToolUse:Edit|MultiEdit|Write): ${y(c.preEdit && !c.preEditMissing.length)}${c.preEditMissing.length ? ` — wired, but its matcher does not cover ${c.preEditMissing.join(", ")}` : ""}`,
+    ...(c.mcp && c.warm && c.preEdit && !c.preEditMissing.length ? [] : [`  → run ${cyan("litectx setup")} to wire them`]),
   ];
 }

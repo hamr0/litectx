@@ -91,7 +91,7 @@ test("setup: fresh HOME gets both hooks and the exact `claude mcp add`; a second
   assert.equal(r.code, 0, r.err);
   const s = readSettings(sb);
   assert.deepEqual(s.hooks.SessionStart, [{ matcher: "", hooks: [{ type: "command", command: join(PKG, "integrations/claude", WARM) }] }]);
-  assert.deepEqual(s.hooks.PreToolUse, [{ matcher: "Edit", hooks: [{ type: "command", command: `node ${join(PKG, "integrations/claude", PRE)}` }] }]);
+  assert.deepEqual(s.hooks.PreToolUse, [{ matcher: "Edit|MultiEdit|Write", hooks: [{ type: "command", command: `node ${join(PKG, "integrations/claude", PRE)}` }] }]);
   assert.deepEqual(calls(sb.claudeLog), [["mcp", "add", "--scope", "user", "litectx", "--", "node", join(PKG, "bin/litectx-mcp.js"), "--embeddings"]]);
   assert.equal(readdirSync(join(sb.home, ".claude")).filter((f) => f.includes(".bak-")).length, 0, "no settings file existed → nothing to back up");
 
@@ -118,11 +118,27 @@ test("setup: unrelated keys/hooks survive; a litectx hook with an OLD path is up
   assert.deepEqual(s.permissions, UNRELATED.permissions);
   assert.deepEqual(s.hooks.Stop, UNRELATED.hooks.Stop);
   assert.deepEqual(s.hooks.PreToolUse[0], UNRELATED.hooks.PreToolUse[0]);
-  assert.deepEqual(s.hooks.PreToolUse[1].hooks.map((/** @type {any} */ h) => h.command), [`node ${join(PKG, "integrations/claude", PRE)}`, "/usr/bin/second-edit-hook"], "updated in place, sibling hook kept");
+  // an old "Edit" group SHARED with someone else's hook: that hook keeps its matcher, ours moves to its own group
+  assert.deepEqual(s.hooks.PreToolUse[1], { matcher: "Edit", hooks: [{ type: "command", command: "/usr/bin/second-edit-hook" }] }, "sibling hook kept, matcher untouched");
+  assert.deepEqual(s.hooks.PreToolUse[2], { matcher: "Edit|MultiEdit|Write", hooks: [{ type: "command", command: `node ${join(PKG, "integrations/claude", PRE)}` }] });
   assert.deepEqual(ours(s).sort(), [join(PKG, "integrations/claude", WARM), `node ${join(PKG, "integrations/claude", PRE)}`].sort(), "exactly one entry of each");
   const baks = readdirSync(join(sb.home, ".claude")).filter((f) => f.startsWith("settings.json.bak-"));
   assert.equal(baks.length, 1);
   assert.deepEqual(JSON.parse(readFileSync(join(sb.home, ".claude", baks[0]), "utf8")), old, "the backup is the pre-change file");
+});
+
+test("setup: re-running over an old `Edit`-only install widens the matcher in place — one entry, no duplicate", () => {
+  const sb = sandbox();
+  fakeClaude(sb);
+  mkdirSync(join(sb.home, ".claude"));
+  const cmd = `node ${join(PKG, "integrations/claude", PRE)}`;
+  writeFileSync(settingsFile(sb), JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Edit", hooks: [{ type: "command", command: cmd }] }] } }));
+  assert.equal(cli(sb, ["setup", "--dev"]).code, 0);
+  const s = readSettings(sb);
+  assert.deepEqual(s.hooks.PreToolUse, [{ matcher: "Edit|MultiEdit|Write", hooks: [{ type: "command", command: cmd }] }]);
+  const again = readFileSync(settingsFile(sb), "utf8");
+  assert.equal(cli(sb, ["setup", "--dev"]).code, 0);
+  assert.equal(readFileSync(settingsFile(sb), "utf8"), again, "second run: byte-identical");
 });
 
 test("setup/--remove: a user's own warm-index.sh / non-litectx integrations path is never touched; stale litectx paths still update", () => {
@@ -1044,7 +1060,31 @@ test("status: with and without an index, and it writes nothing", () => {
   const wired = cli(sb, ["status", repo]).out;
   assert.match(wired, /MCP registered: yes/);
   assert.match(wired, /warm-index hook \(SessionStart\): yes/);
-  assert.match(wired, /pre-edit impact hook \(PreToolUse:Edit\): yes/);
+  assert.match(wired, /pre-edit impact hook \(PreToolUse:Edit\|MultiEdit\|Write\): yes/);
+});
+
+test("status: the pre-edit hook counts as wired only when its matcher covers Edit, MultiEdit and Write", () => {
+  const sb = sandbox();
+  fakeClaude(sb);
+  const repo = tinyRepo(join(sb.dir, "repo"));
+  assert.equal(cli(sb, ["setup", "--dev"]).code, 0);
+  const s = readSettings(sb);
+  const line = /pre-edit impact hook \(PreToolUse:Edit\|MultiEdit\|Write\): (.*)/;
+  const statusWith = (/** @type {string | undefined} */ matcher) => {
+    s.hooks.PreToolUse[0].matcher = matcher;
+    writeFileSync(settingsFile(sb), JSON.stringify(s));
+    const { out } = cli(sb, ["status", repo]);
+    return { pre: line.exec(out)?.[1], hint: /run .*litectx setup.* to wire them/.test(out) };
+  };
+  for (const m of ["Edit|MultiEdit|Write", "Write|Edit|MultiEdit|Bash", "Edit, MultiEdit, Write", "*", "", undefined, ".*", "^(Edit|MultiEdit|Write)$", "Edit.*|Write"]) {
+    assert.deepEqual(statusWith(m), { pre: "yes", hint: false }, `matcher ${m}`);
+  }
+  assert.deepEqual(statusWith("Edit"), { pre: "no — wired, but its matcher does not cover MultiEdit, Write", hint: true });
+  assert.deepEqual(statusWith("Edit|Write"), { pre: "no — wired, but its matcher does not cover MultiEdit", hint: true });
+  assert.deepEqual(statusWith("Bash("), { pre: "no — wired, but its matcher does not cover Edit, MultiEdit, Write", hint: true });
+  statusWith("Edit");
+  assert.equal(cli(sb, ["setup", "--dev"]).code, 0);
+  assert.match(cli(sb, ["status", repo]).out, /PreToolUse:Edit\|MultiEdit\|Write\): yes/, "setup upgrades the old matcher");
 });
 
 test("status: a folder of repos reports its repo count", () => {

@@ -88,7 +88,9 @@ environment variable). These are the UI's own settings, separate from
   The file count is cached and recounted once after each pass, not on every poll.
 - **Settings page**: lists sources (name, path, mode) with Add, Remove and Set default.
   One folder is one source: the path is normalised (trailing slash, symlinks), so adding a folder
-  that is already listed never makes a second entry (no name typed re-selects it; a typed name gets
+  that is already listed never makes a second entry (the page itself refuses a listed path, trailing
+  slashes ignored, with `already added as <name>`, name typed or not; a symlinked path or a
+  `POST /api/sources` reaches the server, where no name re-selects it and a given name gets
   `409 already added as <name>`), and a `ui.json` that already holds twins on one path is healed to
   one at the next start (the active twin wins; no index is deleted).
   Remove never deletes a one-repo index, because agents use it. For an all-repos index, an "also

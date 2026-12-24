@@ -13,6 +13,7 @@
 // pure path arithmetic over the known file set. Routing is by `format` only (§6), never content.
 
 import { posix } from "node:path";
+import { isJsTs } from "./langdef.js";
 
 /**
  * @typedef {Object} ResolveCtx
@@ -77,8 +78,8 @@ function resolvePyRel(fromPath, spec, has) {
 
 // relative JS/TS specifier "./x" / "../y" → file, trying the usual extension + index resolutions.
 // Bare specifiers ("react") are external → no edge.
-const JS_EXTS = ["", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"];
-const JS_INDEX = ["/index.js", "/index.mjs", "/index.cjs", "/index.ts", "/index.tsx"];
+const JS_EXTS = ["", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts"];
+const JS_INDEX = ["/index.js", "/index.mjs", "/index.cjs", "/index.jsx", "/index.ts", "/index.tsx"];
 function resolveJs(fromPath, spec, has) {
   if (!spec.startsWith(".")) return []; // external package
   const base = posix.normalize(posix.join(posix.dirname(fromPath), spec));
@@ -89,7 +90,7 @@ function resolveJs(fromPath, spec, has) {
 
 /**
  * Resolve one file's raw import specifiers to intra-repo destination paths.
- * @param {string} format    "py" | "js" | "ts" (others → no edges)
+ * @param {string} format    "py" | "js" | "ts" | "tsx" (others → no edges)
  * @param {string} fromPath  importer repo-relative path
  * @param {string[]} specs   raw specifiers from the chunker
  * @param {ResolveCtx} ctx   per-pass resolution context
@@ -103,7 +104,7 @@ export function resolveImports(format, fromPath, specs, ctx) {
     let dsts;
     if (format === "py") {
       dsts = spec.startsWith(".") ? resolvePyRel(fromPath, spec, ctx.has) : resolvePyAbs(spec, ctx.pyByBase);
-    } else if (format === "js" || format === "ts") {
+    } else if (isJsTs(format)) {
       dsts = resolveJs(fromPath, spec, ctx.has);
     } else {
       continue;

@@ -36,7 +36,7 @@ import { compress } from "./compress.js";
  * @property {string} content         the unit's text
  * @property {string|null} [kind]     litectx node kind ("code"|"doc"|"fact"|"episode") for injected units;
  *                                     null for pass-through transcript turns (role and kind are orthogonal)
- * @property {string} [format]        "js"|"ts"|"py"|… — the parseable language of an injected code/doc node;
+ * @property {string} [format]        "js"|"ts"|"tsx"|"py"|… — the parseable language of an injected code/doc node;
  *                                     enables the COMPRESS signature tier (absent on transcript turns)
  * @property {string} [symbol]        the node's symbol name (used for the compressed marker when present)
  * @property {boolean} [pinned]       never dropped or reordered; budget is computed over the un-pinned rest

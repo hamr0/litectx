@@ -62,12 +62,12 @@ litectx recall paraphrase of a fact --kind fact     # semantic — needs embeddi
 
 ### `impact <symbol>`
 Blast radius for a symbol defined in the repo: callers (called-by), callees, ref count
-(`confirmed` vs `mentions`), complexity, and a **low/med/high** risk bucket. Over-counts
+(`confirmed`, `code` mentions, all `mentions`), complexity, and a **low/med/high** risk bucket. Over-counts
 by design — it's a risk bucket, not a precise reference list.
 
 ```bash
 litectx impact recall
-# → symbol recall · risk HIGH · 761 refs (confirmed 94 / mentions 761) · complexity 9 · callers […]
+# → recall  risk:high  refs:483 (confirmed 406 / code 483 / mentions 2284)  complexity:20 …
 ```
 
 ### `get <id> [--no-log]`
@@ -127,7 +127,7 @@ it. It exposes **eight tools** — the CLI commands, 1:1:
 |---|---|---|
 | `index` | `force?` | Build/refresh the index (incremental; `force` = full rebuild, memory survives). |
 | `recall` | `query`, `kind?`, `n?` | Ranked search → scored **pointers** (grouped per kind, or flat with `kind`). Memory hits also carry `provenance` / `use` / `occurredAt` — context for you to weigh, **not** a ranking thumb. |
-| `impact` | `symbol` | Blast radius + low/med/high risk for a defined symbol. |
+| `impact` | `symbol`, `file?` | Blast radius + low/med/high risk for a defined symbol. |
 | `get` | `id` | Full body for a recall hit (memory verbatim, or file fresh from disk). |
 | `remember` | `id`, `text`, `kind?`, `by?` | Write a `fact`/`episode`/`doc`; upsert by id. |
 | `forget` | `id` \| `kind` \| `by` | Hard-delete written memory (bulk by kind/by). |
@@ -177,19 +177,23 @@ published version, and apply to every project):
 
 ```jsonc
 "hooks": {
-  "PreToolUse": [{ "matcher": "Edit", "hooks": [{ "type": "command",
+  "PreToolUse": [{ "matcher": "Edit|MultiEdit|Write", "hooks": [{ "type": "command",
     "command": "node /home/<you>/.local/lib/node_modules/litectx/integrations/claude/pre-edit-impact.mjs" }] }],
   "SessionStart": [{ "matcher": "", "hooks": [{ "type": "command",
     "command": "/home/<you>/.local/lib/node_modules/litectx/integrations/claude/warm-index.sh" }] }]
 }
 ```
 
-- **`pre-edit-impact.mjs`** — `PreToolUse:Edit` hook. Finds the symbol enclosing the
-  edit (indentation + block-open scan), runs litectx **`impact()`**, and returns it as
-  `additionalContext` the model sees before editing (callers, ref count, risk; a ⚠️ on
-  HIGH). **Never blocks** — any failure path just allows the edit and adds nothing. This
-  is the **LSP-free replacement** for an old language-server pre-edit check: same intent
-  (warn before touching a high-fan-in symbol), but the reference count comes from
+- **`pre-edit-impact.mjs`** — `PreToolUse` hook on `Edit`, `MultiEdit` and `Write` (`litectx setup`
+  installs that matcher). For `Edit`/`MultiEdit` it assesses the symbol enclosing the first line of each `old_string`, then every other
+  symbol the edits (applied in memory, in order, `replace_all` included) change or remove; for a
+  `Write` over an existing file, the symbols the new content changes or removes. It runs litectx
+  **`impact()`** and returns up to 3 results, highest blast radius first, as `additionalContext`
+  (callers, ref count, risk; a ⚠️ on HIGH), naming any symbols past its
+  sweep cap that it did not check. Claude reads it with the edit's result, so after the edit has run.
+  **It only adds a warning** — it never blocks and leaves your permission prompts as they are; a
+  failed check says so. This is the **LSP-free replacement** for an old language-server pre-edit check: same intent
+  (warn about touching a high-fan-in symbol), but the reference count comes from
   litectx's ripgrep + tree-sitter resolution — see [§ No LSP](#5-no-lsp-and-the-aurora-question).
 - **`warm-index.sh`** — `SessionStart` hook. Inside a git repo, runs
   `index --embeddings` on the current project (180 s timeout, silent, non-fatal) so
@@ -215,14 +219,14 @@ aurora's validated **calibration** (risk thresholds, `skip_names`, complexity fo
 into clean ESM code — it does not call aurora or any LSP. Our own enhancements ship in
 the published package and the hook gets all of them:
 
-- **Risk calibration** (slice 5a) — `max(tree-sitter-resolved, rg -w count)` bucketed
+- **Risk calibration** (slice 5a) — `max(tree-sitter-resolved, rg -w code mentions)` bucketed (comments, docstrings, string text and docs not counted),
   ≤2 / 3–10 / 11+, borrowed from aurora's `lsp_tool` but with LSP dropped.
 - **Barrel / path-alias resolution** (slice 5b, `src/tsalias.js`) — impact resolves
   renamed barrel / path-alias callers on demand (impact-only; recall ranking unchanged).
 
 Because the hook imports `LiteCtx` from whatever copy its path points at, aligning the
-hook to the **global published install** means it runs the **published 0.5.0 `impact()`**
-— every enhancement above, no working-tree drift.
+hook to the **global published install** means it runs the **published `impact()`**
+— no working-tree drift.
 
 ---
 

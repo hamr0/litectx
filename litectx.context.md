@@ -146,7 +146,7 @@ Passed to `new LiteCtx(config)`. Only `root` is required.
 | Option | Type | Default | What it does |
 |---|---|---|---|
 | `root` | `string` | — (required) | Repository root to index. Throws if omitted. |
-| `include` | `string[]` | `[".ts", ".js", ".mjs", ".cjs", ".py", ".md"]` | File extensions to index. Routing is by **extension only** — content is never sniffed. |
+| `include` | `string[]` | `[".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx", ".py", ".pyi", ".md"]` | File extensions to index. Routing is by **extension only** — content is never sniffed. |
 | `pathspecs` | `string[]` | unset | Optional git pathspecs to scope the index, e.g. `["app/**/*.js"]`. Applied via `git ls-files`. |
 | `childRepos` | `boolean` | `false` | `root` is a **folder of git repos**, not a repo itself: `index()` reads the tracked files (`git ls-files`) of every repo **one level down**, paths prefixed `<repo>/` (e.g. `rwxmap/README.md`). Untracked files, loose files at `root`, non-repo directories and repos nested deeper are never read. A pathspec whose first segment is a repo name scopes to that repo (`rwxmap/src`); any other pathspec applies to every repo. Git grounding follows the prefix. A leading `./` on a pathspec is ignored; routing looks only at the first `/` segment, so `:`-magic pathspecs (`:(glob)…`, `:!x`) are not parsed and go to every repo verbatim, and a spec whose first segment equals a repo name is routed to that repo only. **Not treated as repos:** hidden-named folders (`.dotfiles`), folders named like a noise dir (`node_modules`, `dist`, `build`, `coverage`, `.venv`, `__pycache__`, `.litectx`) and symlinked directories (a symlink to a repo would index it twice) — rename the folder to index it. A repo whose `git ls-files` fails (corrupt index, broken `.git`) is listed in `IndexResult.skipped` (`{repo, error}`), its previously indexed files are **kept** (never reported `removed`), and that pass does not stamp the index. In this mode `impact()` runs ripgrep over the whole `root`, so it also sweeps untracked data (over-count — the safe direction), and tsconfig path aliases are read only from `<root>/tsconfig.json`, so per-repo aliases are not seen. The default `dbPath` is still `<root>/.litectx/index.db`. Git is run with `-c core.fsmonitor=false`, so a repo's own `.git/config` cannot make indexing execute a program. |
 | `dbPath` | `string` | `<root>/.litectx/index.db` | SQLite file path. Use `":memory:"` for an ephemeral in-process index. The file and its parent dir are created on the **first write** (`index()`, `remember()`, `ingest()`, `stash()`), not by `new LiteCtx`: until then every read answers as an empty store (`recall` → `[]`, `get` → `null`, `count` → `0`) and creates nothing, and a connection opened earlier picks the file up once someone else creates it. |
@@ -396,8 +396,8 @@ return shape follows the `kind` argument:
 > best carries your query terms (0-based inclusive lines). It **localizes, never reorders** —
 > **code** ranking stays file-level and bench-identical (for indexed **md** the row is already one heading
 > section, so `chunk` is that section's own range — see "Markdown sections" below). The most *specific* match wins: a class that
-> merely contains the matching method never shadows it, and an anonymous arrow is labeled with
-> its nearest named container. A symbol's chunk now **includes its own leading doc-comment**
+> merely contains the matching method never shadows it, and an arrow or function expression (anonymous
+> or bound to a name) is labeled with its nearest declared container; with none, it shows its bound name. A symbol's chunk now **includes its own leading doc-comment**
 > (JS/TS JSDoc / `//` immediately above the def; Python's docstring is in-body so already inside) —
 > two payoffs: a query phrased in a function's *documentation* localizes to that function (not the
 > file preamble where the comment would orphan), **and `recall({ body: true })` returns the docstring
@@ -597,26 +597,41 @@ const kb = ctx.scoped(GLOBAL);                                 // a deliberate s
 await kb.ingest(policyPdf, { filename: "refund-policy.pdf" }); // publish to the KB, explicitly
 ```
 
-### `await ctx.impact(symbol)` → `Promise<Impact | null>`
+### `await ctx.impact(symbol, opts?)` → `Promise<Impact | null>`
 The **impact** view (§7): *if I change this symbol, what's the blast radius and how risky?*
 **Computed on demand, not persisted** — callees by a tree-sitter walk of the symbol's body,
 callers by an `rg -w` sweep confirmed with tree-sitter. No LSP, ever. Returns `null` when the
-symbol isn't defined in the index (impact answers for *your* symbols). Async (it shells `rg`).
+symbol isn't defined in the index or in a file changed or added since (impact answers for *your* symbols; see *What counts as a
+definition* below). A member call inside a same-named bound function (`const save = () => api.save()`)
+is still counted. Async (it shells `rg`).
 **Throws `RipgrepMissingError` (`.code = "RIPGREP_MISSING"`, exported) when `rg` is not on `PATH`** —
 the caller sweep can't run, and a silent 0-caller result would be a §7.2 false isolation (the one
 dangerous error), so `impact()` refuses rather than under-count. `recall()`/`index()`/`get()` don't
 use `rg` and are unaffected.
 
+The sweep covers every indexed file: hidden directories (`.github/scripts/`) and tracked files that
+`.gitignore` matches (`git add -f`) included; untracked ignored files (`node_modules`, build output) are not.
+Outside a git repo `node_modules` is skipped too. If the sweep's output is too large to hold, `impact()`
+still answers from what it got and adds a `caller sweep output was truncated` hedge (counts are a floor).
+
+**`opts.file`** (repo-relative path; CLI `--file <path>`, MCP `file`) picks ONE definition when several
+share the name: `defs`, `callees` and `complexity` then describe only the def in that file (`null` if
+there is none). Callers and mentions stay **name-based** — never dropped, since under-count is the
+dangerous direction — so the other same-name defs are named in a hedge (`1 other definition(s) named X
+(b.js) — some callers may be theirs`). Without `file`, several defs also get a hedge naming them.
+
 ```ts
 Impact = {
   symbol: string,
   defs: { path: string, startLine: number, endLine: number }[],  // every definition (over-count: all)
-  refCount: number,     // max(confirmed, mentions) — the over-count-safe blast radius
+  refCount: number,     // max(confirmed, codeMentions) — the over-count-safe blast radius
   confirmed: number,    // tree-sitter-confirmed external call sites
-  mentions: number,     // external `rg -w` word occurrences (the safety floor)
+  mentions: number,     // external `rg -w` word occurrences, all of them
+  codeMentions: number, // mentions minus comments, docstrings, string text and prose files (the safety floor)
   risk: "low" | "medium" | "high",   // bucket on refCount: ≤2 / 3–10 / 11+
   complexity: number,   // cyclomatic-ish decision-point count (max over defs)
-  callers: { path: string, line: number, symbol: string | null, alias?: string }[],  // confirmed call sites (incl. bare `@decorator` applications; `alias` set when reached via a renamed barrel re-export)
+  callers: { path: string, line: number, symbol: string | null, alias?: string }[],  // confirmed call sites (incl. bare `@decorator` applications; `alias` set when reached under another name)
+  importedBy: string[], // repo-relative files that import it (called or not; see below); never the def file; sorted
   callees: string[],    // intra-repo names this symbol calls (externals dropped)
   hedges: string[],     // §7.2 safety caveats — see below
 }
@@ -624,20 +639,79 @@ Impact = {
 
 **The safety model (§7.2) is the whole point.** Over-count is safe (over-cautious); under-count is
 dangerous (a false "isolated → safe" breaks hidden consumers). So:
-- `refCount` is `max(confirmed, mentions)` — the **looser** signal wins, never the smaller one.
+- `refCount` is `max(confirmed, codeMentions)` — the **looser** signal wins, never the smaller one.
+  **Risk counts code only.** Comments (bar JSDoc types, below), docstrings, plain string text, and mentions in prose files
+  (`.md`, `.markdown`, `.rst`, `.txt`) are reported in `mentions` but not counted. Inside a string, the
+  name counts when the whole literal is the name (`x["name"]`, event names), when it is joined into a
+  path (`mock.patch("pkg.mod.name")`, `"pkg.mod:name"`, `"#name"`) or written as a call
+  (`onclick="name()"`); in prose, and in a static `import` / `export … from` file specifier, it does not.
+  A Python forward-reference annotation that names it (`"list[Foo]"`, `"Foo | None"`) counts too.
+  An inline `require()` / `import()` specifier counts, as an import (`app.use(require("./auth"))`), unless the
+  same assignment already writes the name on its left side (`const auth = require("./auth")`,
+  `const { auth } = …`, `const { auth: a } = …`, `auth = …`: the line counts once). A specifier that only
+  contains the name (`require("lodash/get")` for `get`) still counts. So does
+  anything that could not be classified: past the 300-file confirm cap, unreadable, unparsable, or a
+  file type with no parser (`.vue`, `.svelte`, `.html` … from a custom `include`).
   Resolution is by **name only** (no receiver typing — that's the LSP we don't have), so a common
   method name reads as higher-risk. That is intended: cautious, not precise (calibration borrowed
   from aurora's `lsp_tool`, thresholds ≤2/3–10/11+).
 - **"isolated / low-risk" is never silent.** When `refCount` is 0 or all mentions are unconfirmed,
-  `hedges` explains why — an unconfirmed mention is *counted, not dropped* ("unresolved ≠ absent"),
+  `hedges` explains why — an unconfirmed code mention is *counted, not dropped* ("unresolved ≠ absent"),
+  a symbol with only comment/docs mentions says `no code references; N mention(s) only in comments/docs
+  (not counted: …) — review candidate, NOT a confirmed isolation`,
   and an exported/public name is flagged for invisible external consumers. A clean isolation verdict
   is never returned; it's always a hedged *review candidate*.
-- **Renamed barrel / path-alias re-exports are resolved** (slice 5b). A symbol reached only as a
-  renamed re-export — `export { default as Panel } from "./impl"`, imported via a tsconfig `paths`
-  alias and called as `Panel()` — is invisible to a name-only sweep; `impact()` follows the barrel
-  and tsconfig `paths` to find the real callers (tagged with `caller.alias`) and a hedge naming the
-  alias, so it no longer reads as a false isolation. Single-hop barrels and JS/TS only — multi-hop
-  barrel chains and Python `from x import y as z` re-export barrels are not yet followed.
+- **Unconfirmed mentions say what they are.** When code mentions are counted but not confirmed as calls,
+  one hedge breaks them down by syntax kind — e.g. `8 mention(s) couldn't be confirmed as calls:
+  5 passed as a value, 3 string key — counted, not dropped (§7.2); plus 4 import/export mention(s), also
+  counted (not counted: 40 in comments/strings, 8 in docs (.md))`. When import / export lines are the only
+  ones, it reads `4 import/export mention(s), not calls — counted in the risk`. A name inside a JSDoc
+  `{…}` type (`@param {Store}`, `{import("./x.js").Foo}`) is a `type reference` and counted; JSDoc prose
+  and `{@link …}` stay comments. It also fires when other callers *were* confirmed (so a risk
+  bucket raised by callbacks, imports or string keys is explainable), but stays quiet when the only
+  extras are comments/strings/docs. CommonJS `module.exports = { a }` / `exports.a = a` lines and
+  `export default a` count as `export`. JS/TS `new Foo()` counts as a confirmed call of `Foo` (like
+  `Foo()`). When every code mention was confirmed, what was left out is still said in one short line:
+  `(not counted: 6 in comments/strings)`.
+- **`importedBy` also reads the import graph.** Besides files whose mention is an import (incl. via a
+  barrel alias), it lists files with an import edge to a def file that mention the symbol at all, or that
+  take the module whole (`import * as ns`, `const m = require(…)`, a default import of a default
+  export). It does not change the risk. Python files that import a module and never write the name are
+  not listed.
+- **A JSX render is a call** (`.tsx` / `.jsx` / JSX in `.js`). `<Widget />`, `<Widget>…</Widget>` and
+  `<ui.Widget />` are confirmed calls of `Widget`; the `</Widget>` closing tag is not counted again. A
+  lowercase plain tag (`<div>`, `<button>`) is an HTML element, never a confirmed call.
+- **A file that fails to parse is named.** If tree-sitter cannot parse a candidate file during the
+  confirm pass, one hedge lists it (`1 file(s) couldn't be parsed (a.js) — their mentions are counted
+  but calls not confirmed`). Those mentions all stay counted.
+- **Calls under another name are followed** (slice 5b). Counted as confirmed callers, tagged with
+  `caller.alias` and explained by a hedge:
+  - a renamed import: `import { f as g }`, `from m import f as g`, `const { f: g } = require()`,
+    `const g = require("m").f`, `const g = (await import("m")).f` (whatever `m` resolves to; over-count is the safe direction), including inside a same-named wrapper;
+  - a default import, or a whole `require()`, of the default export under any name;
+  - an export-side rename: `export { f as g }`, `export default f`, `module.exports = f`,
+    `export { f as g } from "./impl"` (barrels, also chained and via `export *`), a Python
+    `from .impl import f as public` in a package `__init__`, and `ns.g()` on the module object.
+    These need the consumer's specifier to resolve to the file (relative, tsconfig `paths`, or a
+    Python module path), so an unrelated `default` or same-named export is not miscredited.
+
+  Only direct calls of the new name are confirmed (a renamed binding passed as a callback is not), and
+  bare workspace-package specifiers do not resolve for the export-side cases.
+- **Delegation inside a same-named def counts.** `self._db.close()` inside `close`, `this.inner.run()`
+  inside `run`, `super().hook()` inside `hook` are callers. Self-recursion (`x()`, `this.x()`, `self.x()`) is
+  not. Any other receiver counts, so some tree recursion (`n.next.walk()`) is over-counted.
+- **Callers inside callbacks** are attributed to the nearest named function around them.
+- **A constructor is called through its class.** For `__init__`, `__new__` or `constructor` of a class, a
+  hedge says to run impact on the class and names it (and replaces the review-candidate hedge when nothing
+  else refers to it).
+- **Markdown headings are not definitions.** A section titled like a symbol never appears under `defs`.
+- **A stale index does not drop callers.** Files changed since the last `index()` are re-chunked in
+  memory (nothing is written) so definition line ranges match the disk, and a new function is found; a
+  hedge says `index is stale for <file> — definitions read from disk; run index` (for a file git does
+  not track, which indexing never takes: `not tracked by git: <file> — definitions read from disk;
+  only git-tracked files are indexed (new file: git add, then run index; ignored files, submodules and nested repos stay unindexed)`). Files not in the index
+  (written since, or untracked) that mention the name are searched too, also when it is already defined
+  elsewhere, so a second definition is not missed.
   While a cold build is running or was cut short (Ctrl+C / crash), `hedges[0]` says the index is
   incomplete and caller counts may be under-counted — run `index()` to finish it.
 
@@ -828,7 +902,7 @@ parsed**, so it carries none of these parser risks — only the `maxSize` cap.
 **Optional peer deps, lazy-loaded.** `pdfjs-dist` and `mammoth` are **optional** (like the embeddings tier):
 `npm i litectx` stays lean and offline-capable, and neither is imported until the **first** chunkable
 (`pdf`/`docx`) ingest — a blob or md ingest needs neither. If a parser is missing, the call throws a helpful
-`npm i pdfjs-dist` / `npm i mammoth` message. **Scope vs. owner:** `scope` (this method, per-upload) is a
+`npm i pdfjs-dist` / `npm i mammoth` message. `mammoth` must be 1.13.0 or later (older versions have GHSA-fp33-4hh4-xjj5, a crafted DOCX that freezes the process). **Scope vs. owner:** `scope` (this method, per-upload) is a
 distinct axis from the instance `owner`/`session` (which scope `fact`/`episode`). Code/file rows are always
 global on the `scope` axis.
 
@@ -1325,7 +1399,7 @@ litectx recall <query...> [--kind code|doc|fact|episode] [-n <n>] [--no-embeddin
 litectx get <id> [--no-log]                    # metadata → stderr, body → stdout (pipes clean)
 litectx recent [--since <days>] [-n <n>]       # "what was I working on" — recent chunk-edits
 litectx promotions [--threshold <n>]           # hot agent episodes to distil into facts (default 10)
-litectx impact <symbol>
+litectx impact <symbol> [--file <path>]        # prints def / calls / imported-by / called-by lines + hedges
 litectx remember <id> [text...] [--kind fact|episode|doc] [--by human|agent] [--no-embeddings]
 litectx forget <id>            # or bulk: litectx forget --kind <k> / --by <b>
 litectx help | --help | -h     # usage + the output-column legend (exit 0); also shown bare when not on a terminal
@@ -1345,10 +1419,10 @@ litectx update
 The menu is `1 start   2 stop   3 restart   4 index   5 setup   6 status   7 update   q quit`; each also works as the typed command. Pick 1 and 3 print `opening <folder> · <mode>` (the saved source in `ui.json`, never the current directory) before waiting; typed `litectx start` prints the same line on stderr when stderr is a terminal. The banner has two lines about folders: `here:` is the current folder and its index (`none here` when there is none; an index holding 0 files counts as none), `page:` is the folder the search page opens (the saved `ui.json` source, not the current directory), with its mode and, for a running page only, the file count it reports (counting a stopped page's folder would copy its whole index). Pick 4 starts from the current folder: with no index it shows the file count (a cheap count that stops at 5,000, from `git ls-files` where the indexer uses it) and a rough time with and without meaning search; with an existing index it says `<folder> is indexed · N files` and offers to update it. Then `y` indexes, another folder typed re-checks (an indexed one typed this way goes straight to indexing), `q` or empty cancels (exit 1); the home directory always gets the no-index question. Typed `litectx index` never asks. Ctrl+C stops a pass started from the menu (the menu closes its prompt first) and keeps the progress already committed. `stop` also stops a page that `start` is still waiting for.
 - `start` runs `litectx ui` detached in the background (output in `~/.litectx/ui.out`, `{pid, port, url, startedAt}` in `~/.litectx/ui.pid`), waits until it answers, prints the URL and opens the browser (`xdg-open` / `open` / `cmd /c start`; failure ignored, the URL is always printed; `--no-open` skips it). **Only one search page at a time.** If any litectx ui is live (the pid file's, or a foreground `litectx ui` on any port — every `litectx ui` process registers itself in `~/.litectx/pages/<pid>.json` once listening and removes the entry on exit; a stale entry from a killed page is deleted on the next look; pages from an older litectx are still found through the pid file and the 20-port fallback range), `start` starts nothing, prints `already live: <url> — source <name> (<path>), pid <pid>`, opens the browser on it (unless `--no-open`) and exits 0; a `path` that differs from the live page's source adds `to search <path>, run litectx stop first` (it is not switched). A foreground `litectx ui` that finds a live page prints the same line and exits 1. A stale pid file is cleaned up. The check-and-start runs under an exclusive lock, `~/.litectx/start.lock` (created atomically with its content by hard-linking a private temp file, falling back to an exclusive create where hard links are unsupported; stale after a dead pid or ~20 s, and a stale lock is taken over atomically), so two `start`s (or a `start` and a foreground `litectx ui`) at the same moment cannot both launch: the loser reports `already live`. `stop` stops **every** live page (one `stopped <url> (pid N)` line each; a page that ignores SIGTERM for 5 s is reported with `kill -9 <pid>` and the exit code is 1; nothing running → `no search page running`, exit 0); it signals a pid only if the page itself reported it (`pid` in `/api/sources`) and, on Linux, its command line is `litectx ui` — never `litectx-mcp`. The status line and menu banner add `(+N more — run litectx stop)` if several are live, and `start` ends its output with it. The preferred port is 4747; with no `--port`, a port held by anything that is not litectx moves on to the next free one (4748, … up to 20 tries, then an error), for `start` and for foreground `litectx ui` alike. An explicit `--port` that is taken is an error, never moved. The pid file records the port actually used; `stop`, `status` and the menu banner read it from there. A program on litectx's ports that accepts a connection but never answers makes `status` and `stop` wait up to 10 s for it, and `start` up to about 20 s (the detached `litectx ui` repeats the live-check); a page that is only busy gets that time to answer.
 - `stop` signals (SIGTERM) only a pid that is alive AND is a `litectx ui` process (checked through `/proc/<pid>/cmdline` on Linux, otherwise by its URL answering as litectx). A stale pid file is removed without signalling anything. Nothing running → says so, exit 0.
-- `setup` wires Claude Code, all three parts, idempotently: the MCP server (`claude mcp add --scope user litectx -- node <pkg>/bin/litectx-mcp.js --embeddings`; if `claude` is not on PATH the command is printed instead), a `SessionStart` hook (`integrations/claude/warm-index.sh`) and a `PreToolUse` `Edit` hook (`pre-edit-impact.mjs`), merged into `~/.claude/settings.json` (other keys and hooks untouched; an existing litectx entry is found by script filename and its path updated, never duplicated; a `settings.json.bak-<timestamp>` is written first; unparseable JSON, or a `hooks` entry (or hook event) of the wrong type, aborts without writing). `<pkg>` is the running package's own directory, so it works from a global install. **Checkout guard:** run from a git checkout (the package dir has `.git`), `setup` would point the hooks and MCP at your working tree, so it does not. It looks for the installed `litectx` on PATH (entries inside the checkout skipped; a link into a checkout does not count): on a terminal it asks `Set up Claude with the installed litectx at <dir>? [Y/n]` and, on yes, wires the installed paths; without a terminal, or with no installed copy, it refuses and writes nothing ("run `npm i -g litectx`, or pass `--dev`"). `--dev` wires the checkout on purpose; `--remove` works from anywhere. Setup is user-global (one registration + hooks covering every repo). `--remove` takes out only litectx's entries and runs `claude mcp remove --scope user litectx`. Only `~` is consulted (`CLAUDE_CONFIG_DIR` is not). A hook counts as litectx's only if its command runs `<pkg>/integrations/claude/<script>` where `<pkg>` is a litectx package (its `package.json` names `litectx`, or, for a stale path whose install is gone, the directory is called `litectx`) — a user's own `warm-index.sh` / `pre-edit-impact.mjs` elsewhere is never rewritten or removed.
+- `setup` wires Claude Code, all three parts, idempotently: the MCP server (`claude mcp add --scope user litectx -- node <pkg>/bin/litectx-mcp.js --embeddings`; if `claude` is not on PATH the command is printed instead), a `SessionStart` hook (`integrations/claude/warm-index.sh`) and a `PreToolUse` hook (`pre-edit-impact.mjs`, matcher `Edit|MultiEdit|Write`: for an `Edit`/`MultiEdit` it assesses the symbol enclosing the first line of each `old_string`, then every other symbol the edits (applied in memory, in order, `replace_all` included) change or remove; for a `Write` over an existing file, the symbols whose definition the new content changes or removes — up to 3, highest blast radius first; symbols past its sweep cap are named as not checked; a checked one ranked past the 3 shown is named when it has a reference or a mention, or sits on the first line of an `old_string`; if `impact()` itself fails, e.g. no `rg`, it says the check failed, why, and which symbols were not checked; never blocks and returns no permission decision, so your permission prompts stay as they are; silent when there is nothing to say; re-running `setup` over an older `Edit`-only install widens the matcher in place, or, if that group is shared with another hook of yours, moves litectx's entry to its own group), merged into `~/.claude/settings.json` (other keys and hooks untouched; an existing litectx entry is found by script filename and its path updated, never duplicated; a `settings.json.bak-<timestamp>` is written first; unparseable JSON, or a `hooks` entry (or hook event) of the wrong type, aborts without writing). `<pkg>` is the running package's own directory, so it works from a global install. **Checkout guard:** run from a git checkout (the package dir has `.git`), `setup` would point the hooks and MCP at your working tree, so it does not. It looks for the installed `litectx` on PATH (entries inside the checkout skipped; a link into a checkout does not count): on a terminal it asks `Set up Claude with the installed litectx at <dir>? [Y/n]` and, on yes, wires the installed paths; without a terminal, or with no installed copy, it refuses and writes nothing ("run `npm i -g litectx`, or pass `--dev`"). `--dev` wires the checkout on purpose; `--remove` works from anywhere. Setup is user-global (one registration + hooks covering every repo). `--remove` takes out only litectx's entries and runs `claude mcp remove --scope user litectx`. Only `~` is consulted (`CLAUDE_CONFIG_DIR` is not). A hook counts as litectx's only if its command runs `<pkg>/integrations/claude/<script>` where `<pkg>` is a litectx package (its `package.json` names `litectx`, or, for a stale path whose install is gone, the directory is called `litectx`) — a user's own `warm-index.sh` / `pre-edit-impact.mjs` elsewhere is never rewritten or removed.
 - `restart` is `stop` then `start`, with the same output, flags and failures as each: nothing running → it just starts; if `stop` could not stop a page (exit 1) nothing is started.
 - `update` is the only command that checks npm, and only when you run it (never at start, in the page, in the MCP server or in the background). The one other network use is the optional embeddings tier fetching its model (~23 MB) once on first use. It fetches `https://registry.npmjs.org/litectx/latest` with node's own `fetch` (5 s deadline, no `npm view`) and reads `.version`; a reply that is not `X.Y.Z` counts as unreachable. Newest → `You have the newest litectx (X).`. Newer → `litectx Y is out. You have X.`, then `Update now? (y/n) `: `y` runs `npm install -g --prefix <prefix> litectx@latest` (no shell, npm's output shown, 5 min deadline) and prints `Updated to Y. Then pick 3 restart.` (menu) / `Updated to Y. Then run litectx restart.` (typed); a failed install prints `The update did not finish. Run it yourself: <that command>` and exits 1; `n` prints `Not updated. To update later: <that command>`; a bare Enter asks once more and a second counts as `n`. Piped input (no terminal) never installs: the newer line, then the `Not updated` line, exit 0. Can't reach npm → `Could not reach npm to check. Try again later.`, exit 1. `<prefix>` comes from where the RUNNING litectx lives (its real path, symlinks resolved), so the install lands in the global that runs, not whichever one `npm` defaults to: only `<prefix>/lib/node_modules/litectx` counts. A checkout, `npx` or a local `node_modules` (and a Windows-shaped path, which cannot be told from a local install) is "not global": after the newer line it prints `Not a global install, so update it the way you installed it.`, asks nothing, runs nothing, exit 0. An update changes files on disk only: a running search page and a running MCP server keep the old code until restarted.
-- `status [path]` (default cwd) is read-only: version and install dir; whether the search page is running; for the path, whether an index exists, files indexed, repos (folder-of-repos index), meaning on/off (any stored vectors) and when it was last indexed; whether the MCP server and both hooks are registered. It prints `index: incomplete — a build is running or was stopped; run litectx index` when a cold build is in progress or was cut short. It never creates a database or file.
+- `status [path]` (default cwd) is read-only: version and install dir; whether the search page is running; for the path, whether an index exists, files indexed, repos (folder-of-repos index), meaning on/off (any stored vectors) and when it was last indexed; whether the MCP server and both hooks are registered (the pre-edit hook reads `no`, naming the tools it misses, when its `matcher` does not cover `Edit`, `MultiEdit` and `Write`, as with an older `Edit`-only entry). It prints `index: incomplete — a build is running or was stopped; run litectx index` when a cold build is in progress or was cut short. It never creates a database or file.
 - `index` with no path on a terminal asks for a folder (no default; blank is asked once more, then `no folder given`, exit 1), and ends by printing the JSON to register `litectx-mcp` in any MCP client plus a note that the server re-indexes on start. Scripted use (no terminal) is unchanged (no path = cwd). A leading `~` / `~/` (typed or passed) is the home directory; a folder that does not exist (or is a file) prints `no such folder: <path>` and exits 1 without creating anything. Colour (bold/cyan/green/yellow/red/dim) only when stdout is a terminal and `NO_COLOR` is unset (`FORCE_COLOR` forces it on).
 All commands take `--root <dir>` (default: cwd). `remember` reads its body from the arguments
 or, when absent, from piped stdin (`git log -1 --format=%s | litectx remember ep:release
@@ -1373,7 +1447,7 @@ active source and mode, e.g. `mode: all repos (45 found)`. With a `path` it is a
 
 - **Sources** are `{name, path}` pairs in `~/.litectx/ui.json` (`{ "active": "...", "sources": [...] }`;
   set `LITECTX_UI_CONFIG` to use another file). The page's top bar switches source; the *sources*
-  panel adds, removes and sets the default. One folder is one source: adding a path that is already listed (trailing slash or symlink included) never makes a second entry (no name typed re-selects it; a typed name is refused with `already added as <name>`), and a `ui.json` that already holds twins on one path is healed to one on the next start (the active twin wins; no index is deleted). The first run, with no sources, opens on the Add form.
+  panel adds, removes and sets the default. One folder is one source: adding a path that is already listed (trailing slash or symlink included) never makes a second entry (the search page refuses a listed path, trailing slashes ignored, with `already added as <name>`, name typed or not; a path that reaches the folder another way, such as a symlink, or a `POST /api/sources`, goes to the server, which re-selects the source when no name is given and refuses a given name with the same message), and a `ui.json` that already holds twins on one path is healed to one on the next start (the active twin wins; no index is deleted). The first run, with no sources, opens on the Add form.
   A small `● online` / `● offline` label at the far right of the title line shows whether the page's server still answers (it turns red within about 10 s of the server stopping and green again by itself when it is back, no reload).
   The click log (`ui-log.jsonl`, one `{ts, source, q, path, rank}` line per opened result) is
   written beside the settings file.
@@ -1455,11 +1529,20 @@ library's job, not a surface re-export.
 Indexing now also splits each file into **symbol/section chunks** with line
 ranges, stored in a `nodes` table:
 
-- **Code** (TS, JS, Python) → one chunk per function / method / class, plus a
+- **Code** (TS, JS, Python) → one chunk per function / method / class (generator
+  functions included, plus TS interface / type / enum / abstract class), and a
   "preamble" chunk for top-level lines (imports, module constants/docstring).
   Parsing uses **tree-sitter** (vendored WebAssembly grammars). Over-counting
   (e.g. nested arrows) is acceptable by design — the eventual output is a risk
   *bucket*, not a precise reference list.
+- **What counts as a definition** (a name `impact()` can assess): the declarations above; a function
+  value named by its binding (`const f = () => {}`, `let f = async function () {}`, a class field
+  `handle = () => {}`, `exports.f = …` / `module.exports.f = …`); and a module-level constant (JS/TS
+  `const|let|var X = …`, Python `X = …`), which `impact()` looks up on demand, only when no other
+  definition has that name (or none is in the `file` you pick). Not definitions: `require()` bindings, other member assignments
+  (`obj.f = () => {}` patches someone else's name), object-literal properties, and wrapped values inside a
+  function (`const cb = useCallback(() => {}, [])`). Constants are not chunks, so the pre-edit hook
+  says nothing for an edit to one. Bound names add no term weight to recall.
 - **Markdown** → one chunk per heading section (every level `#`..`######`).
 - **Anything else / parse failure** → a single file-level chunk (never throws).
 
@@ -1588,8 +1671,6 @@ synchronously against the file except parsing, which uses an async WASM runtime.
 - **`git ls-files` is preferred.** In a git repo, only tracked files are indexed
   (untracked files need `git add` or a non-git fallback). Outside a git repo, a
   filesystem walk is used instead.
-- **`.tsx` / `.jsx` are best-effort.** v1 grammars are TS, JS, Python; JSX-heavy
-  files may fall back to a file-level chunk. They are not in the default `include`.
 - **`recall()` and `get()` write — unless you opt out.** Since slice 7, every recall appends
   its hits to the `recall_log` audit table, and since slice 9 every `get` appends a fetch row
   (tagged `action: 'fetch'`, kept apart from recall's demand signal; `recall({ body: true })` also logs one
@@ -1649,8 +1730,8 @@ synchronously against the file except parsing, which uses an async WASM runtime.
 - **Runtime:** Node **≥ 18**, ESM only (`"type": "module"`). **`ripgrep` (`rg`) on
   `PATH`** is required for `impact()` (not for `recall`/`index`) — see Gotchas.
 - **Dependencies (shipped):** `better-sqlite3` (native SQLite) and
-  `web-tree-sitter` (WASM parser runtime, pinned). The 3 grammars (Python, JS, TS)
-  are **vendored** in the package (~3.4 MB unpacked) — no extra grammar download.
-- **Indexed languages (v1):** TS, JS, Python (code) + Markdown (docs). Adding a
+  `web-tree-sitter` (WASM parser runtime, pinned). The 4 grammars (Python, JS, TS, TSX)
+  are **vendored** in the package (~5.9 MB unpacked) — no extra grammar download.
+- **Indexed languages (v1):** TS/TSX (`.ts` `.tsx` `.mts` `.cts`), JS/JSX (`.js` `.mjs` `.cjs` `.jsx`), Python (`.py` `.pyi`) as code, plus Markdown (`.md`) as docs. Adding a
   language is tree-sitter queries + edge config, not a core change.
 - **One index = one SQLite file.** Rebuildable from source at any time.

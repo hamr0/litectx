@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { setImmediate as yieldToLoop } from "node:timers/promises";
 import { Store, MEM_KINDS, memId } from "./store.js";
-import { collectFiles, diffFiles, indexStamp } from "./indexer.js";
+import { collectFiles, DEFAULT_INCLUDE, diffFiles, indexStamp } from "./indexer.js";
 import { chunkAndImports } from "./chunker.js";
 import { buildResolveCtx, resolveImports } from "./edges.js";
 import { collectGitSig } from "./gitsig.js";
@@ -23,7 +23,6 @@ import { toWriteAction, WriteAudit, WriteDeniedError } from "./writegate.js";
 import { observe } from "./contextgraph.js";
 import { documentToSegments, classifyDocument, DEFAULT_MAX_SIZE } from "./docparse.js";
 
-const DEFAULT_INCLUDE = [".ts", ".js", ".mjs", ".cjs", ".py", ".md"];
 
 // Embeddings tier (slice 6): when on, recall re-ranks a wider BM25-gated pool by semantic cosine.
 // POOL is the candidate set the semantic signal can reorder — 400 matches the POC (a true answer
@@ -215,7 +214,7 @@ export class StalePointerError extends Error {
  * @typedef {Object} Item
  * @property {string} id                 the written-memory id, or the file's repo-relative path
  * @property {string} kind               "code" | "doc" | "fact" | "episode"
- * @property {string} format             "ts" | "js" | "py" | "md" | "text" | ...
+ * @property {string} format             "ts" | "tsx" | "js" | "py" | "md" | "text" | ...
  * @property {string} source             "file" (indexed from disk) | "direct" (written via remember)
  * @property {string|null} provenance    "human" | "agent" for written memory; null for indexed files
  * @property {number|null} occurredAt    episode timestamp (epoch ms); null otherwise
@@ -1066,20 +1065,23 @@ export class LiteCtx {
    * than under-count silently. (`recall()`/`index()`/`get()` don't use `rg` and are unaffected.)
    *
    * @param {string} symbol  the symbol name to assess
+   * @param {{ file?: string }} [opts]  `file`: repo-relative path — assess only the definition in that file
+   *   (`null` if none there). Callers stay name-based; other same-name definitions are hedged, never dropped.
    * @returns {Promise<import("./impact.js").Impact | null>}
    * @throws {RipgrepMissingError} when ripgrep (`rg`) is not on PATH
    * @category impact
    * @when Gauge the blast radius / change-risk of a symbol before editing it. The model calls this directly via MCP.
    * @fails Throws `RipgrepMissingError` when `rg` is not on PATH (rather than silently under-counting to a false "isolated"); returns `null` when the symbol isn't in the index.
-   * @signature liteCtx.impact(symbol: string) => Promise<Impact | null>
+   * @signature liteCtx.impact(symbol: string, opts?: { file?: string }) => Promise<Impact | null>
    * @example
    * import { LiteCtx } from 'litectx'
    * const ctx = new LiteCtx({ root: process.cwd() })
    * const view = await ctx.impact('parseConfig')
-   * if (view) console.log(view.risk, view.callers.length) // 'low' | 'medium' | 'high'
+   * if (view) console.log(view.risk, view.callers.length, view.importedBy) // 'low' | 'medium' | 'high'
+   * const one = await ctx.impact('parseConfig', { file: 'src/config.js' }) // pick one of several same-name defs
    */
-  async impact(symbol) {
-    const r = await computeImpact(this.store, this.root, this.include, symbol);
+  async impact(symbol, opts = {}) {
+    const r = await computeImpact(this.store, this.root, this.include, symbol, opts);
     // a cold build that is running or was cut short (stored -stamp) has indexed only some files: callers in the
     // rest are invisible, so "low" could be a false isolation. Hedge it, first, so it is never missed.
     if (r && this.store.storedStamp() === -indexStamp()) {
@@ -1810,7 +1812,7 @@ export class LiteCtx {
    * @category index
    * @when Tell "nothing matched" from "this folder was never indexed" before trusting an empty recall — the MCP server adds a note when it is false.
    * @signature liteCtx.indexed: boolean
-   * @fails Never throws.
+   * @fails Throws after `close()` (the database connection is not open).
    * @example
    * const ctx = new LiteCtx({ root })
    * if (!ctx.indexed) await ctx.index()

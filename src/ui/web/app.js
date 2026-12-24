@@ -174,7 +174,10 @@
       if (busyMe) mb.insertBefore(el("span", "spin"), mb.firstChild);
       mb.disabled = (!!s.busy && !busyMe) || (busyMe && !!s.busy.cancelling); right.appendChild(mb);
     }
-    right.appendChild(chip("sources", s.settings, function () { s.settings = !s.settings; renderPanel(); }, "add, remove or switch sources"));
+    right.appendChild(chip("sources", s.settings, function () {
+      s.settings = !s.settings; if (!s.settings) s.msg = ""; // the panel's message goes with it, not into the results
+      renderPanel();
+    }, "add, remove or switch sources"));
     var th = chip("theme", false, function () {
       var cur = document.documentElement.getAttribute("data-theme"), next = cur === "light" ? "dark" : cur === "dark" ? null : "light";
       if (next) document.documentElement.setAttribute("data-theme", next); else document.documentElement.removeAttribute("data-theme");
@@ -230,8 +233,13 @@
   }
 
   // ---- filter line --------------------------------------------------------------------------------
+  var filterSig = null;
   function renderFilters() {
     var k = $("filters");
+    // the 10 s idle tick must not replace chips that would come out the same: keyboard focus would be lost
+    var sig = JSON.stringify([s.kinds, s.demote, s.repos, s.ext, s.folder, s.facets.exts, s.facets.folders]);
+    if (sig === filterSig && k.firstChild) return;
+    filterSig = sig;
     // status ticks and search replies rebuild this line; the repo box is kept (value, caret, list) so typing in it is never cut off
     var pk = pickEl && pickEl.firstChild, typing = !!pk && document.activeElement === pk, caret = typing ? [pk.selectionStart, pk.selectionEnd] : null;
     k.innerHTML = "";

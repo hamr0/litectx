@@ -206,3 +206,28 @@ test("the idle tick does not rebuild the open panel (a half-typed path in the Ad
   await p.fire(); await p.fire();
   assert.equal(panel.children[0], box, "same element: not re-rendered");
 });
+
+test("closing the sources panel drops its message: it does not turn up as a search error", async () => {
+  const p = await boot("ok");
+  sourcesChip(p).onclick();
+  const panel = p.byId.get("panel");
+  const form = panel.children[0].children.find((c) => c.tag === "form");
+  form.elements = { name: { value: "" }, path: { value: "/r" } };
+  form.onsubmit({ preventDefault() {} });
+  assert.ok(panel.children[0].children.some((c) => c.textContent === "already added as r"), "said in the panel");
+  sourcesChip(p).onclick();                                   // close
+  p.byId.get("q").onkeydown({ key: "Enter", target: { value: "" } }); await p.flush(); // repaints the results pane
+  assert.doesNotMatch(p.byId.get("results").innerHTML, /already added/);
+});
+
+test("the idle tick keeps the filter chips (a focused one survives); a real change rebuilds them", async () => {
+  const p = await boot("ok");
+  const line = p.byId.get("filters");
+  const docs = () => line.children.find((c) => c.textContent === "docs");
+  const before = docs();
+  await p.fire(); await p.fire();
+  assert.equal(docs(), before, "same element: not replaced");
+  before.onclick(); await p.flush(); await p.fire();
+  assert.notEqual(docs(), before);
+  assert.equal(docs().getAttribute("aria-pressed"), "true");
+});

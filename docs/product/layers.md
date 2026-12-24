@@ -124,9 +124,9 @@ reads the transcript itself. `src/assemble.js:32`.
   **extension only** (`src/indexer.js:63-66`), and re-reads only files whose mtime or size moved
   (`src/indexer.js:116-153`).
 - The chunker splits code with tree-sitter and attaches the comment block above a function to that function
-  (`src/chunker.js:72-98`). Markdown is cut at each `#` heading, with a "preamble" for text before the first
-  heading (`src/chunker.js:201-226`). A markdown file with no headings becomes one whole-file chunk
-  (`src/chunker.js:204`).
+  (`src/chunker.js:145-161`). Markdown is cut at each `#` heading, with a "preamble" for text before the first
+  heading (`src/chunker.js:242-268`). A markdown file with no headings becomes one whole-file chunk
+  (`src/chunker.js:248`).
 - `ingest(buffer, {filename})` routes by extension (`src/docparse.js:59-70`): `md pdf docx txt text log csv eml`
   are **chunked** into ~800-char segments (`src/docparse.js:26`) and stored as `doc` rows with ids `<id>#<n>`
   (`src/index.js:1347-1349`). Any other type is stored **byte-exact** in `blobs`, with only the filename
@@ -145,10 +145,11 @@ neighbours for code. See flow 4.2. `get(path)` reads the file fresh from disk. `
 
 **Impact (the "who calls this" view).** Computed on demand, never stored. Callees come from a tree-sitter
 walk of the symbol's body; callers come from `rg -w` (ripgrep, whole-word) confirmed with tree-sitter
-(`src/impact.js:131-200`). Risk is `low` for 2 or fewer references, `medium` for 3-10, `high` for 11+
-(`src/impact.js:92-96`), using the larger of confirmed calls and raw text mentions. A missing `rg` throws
-instead of reporting "0 callers" (`src/impact.js:29`, `src/impact.js:66`). Only **import** edges are persisted
-(`src/store.js:797`); call relationships are never stored.
+(`src/impact.js:154-358`). Risk is `low` for 2 or fewer references, `medium` for 3-10, `high` for 11+
+(`src/impact.js:109-113`), using the larger of confirmed calls and code mentions (comments, docstrings, string
+text and docs files are not counted). A missing `rg` throws
+instead of reporting "0 callers" (`src/impact.js:34`, `src/impact.js:74`). Only **import** edges are persisted
+(`src/store.js:907`); call relationships are never stored.
 
 ### 2.3 Episodic memory (episodes)
 
@@ -490,20 +491,20 @@ flowchart TD
   RG -->|"rg not on PATH"| TH["throw RipgrepMissingError"]
   RG --> CF["confirm each candidate file with tree-sitter call sites<br/>(first 300 files)"]
   CF --> AL["also find callers reaching it through a re-export alias"]
-  AL --> RC["refCount = max(confirmed calls, rg mentions)"]
+  AL --> RC["refCount = max(confirmed calls, code mentions)"]
   RC --> RB["risk: 2 or fewer low, 3 to 10 medium, 11+ high"]
   RB --> HG["hedges: never a bare 'isolated'"]
 ```
 
-1. Definitions are read from `nodes` (`src/store.js:1925`, `src/impact.js:132-133`).
-2. Callees: walk each definition body and keep names that are indexed symbols (`src/impact.js:139-146`).
-3. Callers: `rg -F -w --json` for the name (`src/impact.js:239-241`), minus hits inside the definition itself
-   (`src/impact.js:155-156`), then tree-sitter confirms real call sites in up to 300 files (`src/impact.js:85,167-181`).
-   Re-export aliases are checked separately (`src/impact.js:189-191,279`).
-4. `refCount` is the larger of confirmed calls and raw mentions; the bucket comes from that (`src/impact.js:194-195`).
+1. Definitions are read from `nodes`, and files changed or added since the last index are re-read from disk (`src/store.js:2082`, `src/impact.js:156`).
+2. Callees: walk each definition body and keep names that are indexed symbols (`src/impact.js:181-190`).
+3. Callers: `rg -F -w --json` for the name (`src/impact.js:194`), minus hits inside the definition itself
+   (`src/impact.js:200`), then tree-sitter confirms real call sites in up to 300 files (`src/impact.js:99,241-275`).
+   Callers under another name (renamed import, re-export alias) are checked separately (`src/impact.js:286,678`).
+4. `refCount` is the larger of confirmed calls and code mentions (rg hits minus comments, docstrings, string text and docs files); the bucket comes from that.
    Over-counting is deliberate: a false "isolated" is the one dangerous answer.
-5. Zero references produces a hedge saying "review candidate, not a confirmed isolation" (`src/impact.js:208-214`).
-6. A missing `rg` throws (`src/impact.js:29`, `src/impact.js:66`). `recall`, `index`, and `get` never use `rg`.
+5. Zero references produces a hedge saying "review candidate, not a confirmed isolation" (`src/impact.js:327-338`).
+6. A missing `rg` throws (`src/impact.js:34`, `src/impact.js:74`). `recall`, `index`, and `get` never use `rg`.
 
 ## 5. What litectx deliberately does not do
 

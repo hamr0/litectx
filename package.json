@@ -1,6 +1,6 @@
 {
   "name": "litectx",
-  "version": "0.43.1",
+  "version": "0.44.0",
   "description": "Lite, local-first memory across kinds for AI agents: a code+context graph with ranked recall and impact (blast-radius) views, plus a write path for facts/episodes. SQLite + FTS5, tree-sitter + ripgrep edges, embeddings opt-in. CLI and stdio MCP server included.",
   "type": "module",
   "main": "./src/index.js",
@@ -48,7 +48,7 @@
   },
   "peerDependencies": {
     "@huggingface/transformers": "^4.3.2",
-    "mammoth": "^1.8.0",
+    "mammoth": "^1.13.0",
     "pdfjs-dist": "^4.0.0 || ^5.0.0 || ^6.0.0"
   },
   "peerDependenciesMeta": {
@@ -96,7 +96,7 @@
   "devDependencies": {
     "@huggingface/transformers": "^4.3.2",
     "@types/node": "^22.19.19",
-    "mammoth": "^1.8.0",
+    "mammoth": "^1.13.0",
     "pdfjs-dist": "^4.0.0",
     "typescript": "^5.9.3"
   }

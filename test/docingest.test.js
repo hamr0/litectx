@@ -161,3 +161,13 @@ test("bound: per-page parse timeout aborts a multi-page parse mid-extraction", a
   const ctx = new LiteCtx({ root: fixtureRepo(), dbPath: ":memory:" });
   await assertWritesNothing(ctx, () => ctx.ingest(bytes("multipage.pdf"), { filename: "big.pdf", parseTimeoutMs: 1 }), /parseTimeoutMs/);
 });
+
+// mammoth <= 1.12.2 backtracks exponentially on a DOCX's embedded style map (GHSA-fp33-4hh4-xjj5): a few
+// KB froze ingest() and the event loop. A timing test would flake, so pin the declared floor instead.
+test("the declared mammoth ranges start at 1.13.0 or later (GHSA-fp33-4hh4-xjj5)", () => {
+  const pkg = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "package.json"), "utf8"));
+  for (const range of [pkg.peerDependencies.mammoth, pkg.devDependencies.mammoth]) {
+    const m = /^\^(\d+)\.(\d+)\.\d+$/.exec(range);
+    assert.ok(m && (Number(m[1]) > 1 || Number(m[2]) >= 13), `mammoth range ${range} admits a vulnerable version`);
+  }
+});
