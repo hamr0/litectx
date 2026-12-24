@@ -7,7 +7,7 @@ opt-in — nothing in the library depends on any of this.
   symbol enclosing the first line of each `old_string`, plus every other symbol the edit changes or removes (the edits
   are applied in memory, in order), using litectx's own chunker on the file as it is now (an edit in a constructor
   reports the class; an edit in a local arrow helper reports the helper and what encloses it) (for `Write` over an existing file: the symbols the new content changes or
-  removes, up to 3; symbols past its sweep cap, or past the 3 shown, are named; if `impact()` itself fails, e.g. no `rg`, it says the check failed and why) and surfaces litectx `impact()` (callers, reference count, low/med/high risk
+  removes). It shows up to 3; symbols past its sweep cap are named as not checked, and a checked one ranked past the 3 is named when it has a reference or a mention, or sits on the first line of an `old_string`; if `impact()` itself fails, e.g. no `rg`, it says the check failed and why. It surfaces litectx `impact()` (callers, reference count, low/med/high risk
   bucket) as `additionalContext`. LSP-free. It only adds a warning: it never blocks the edit and leaves your
   permission prompts as they are. Claude reads the warning with the edit's result, so after the edit has run, not before it. Emits Claude Code's
   `hookSpecificOutput` shape, so it is specific to Claude Code.
