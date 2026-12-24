@@ -20,6 +20,7 @@ All notable changes to this project are documented here, following
 ### Fixed
 
 - `impact()`: a use on the same line as the definition (`const size = (p) => p.length; export const total = size([1]);`, or a module constant) was taken for the definition itself and read as 0 refs, low. Only the definition's own span and its doc comment are left out now, to the column, **so some symbols read higher**.
+- Pre-edit hook: an `Edit`/`MultiEdit` only assessed the symbol on the first line of the first match of each `old_string`, so an edit spanning two functions, a `replace_all`, or one starting above the function it changes could miss a changed symbol or say nothing; it now assesses every symbol the edit changes or removes too.
 - `litectx status` said the pre-edit hook was wired without reading its matcher. An older `"matcher": "Edit"` entry now reads "no", names the edit tools it misses, and points to `litectx setup` (the menu banner says "partly set up").
 - Pre-edit hook: the HIGH IMPACT line no longer says "review the callers above before editing": Claude reads it after the edit has run.
 - Pre-edit hook: a corrupt or unreadable `.litectx/index.db` crashed it (exit 1, stack trace); it now says the check failed and why.

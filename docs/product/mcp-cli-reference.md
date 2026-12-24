@@ -185,7 +185,8 @@ published version, and apply to every project):
 ```
 
 - **`pre-edit-impact.mjs`** — `PreToolUse` hook on `Edit`, `MultiEdit` and `Write` (`litectx setup`
-  installs that matcher). For `Edit`/`MultiEdit` it assesses the symbol enclosing each edit; for a
+  installs that matcher). For `Edit`/`MultiEdit` it assesses the symbol enclosing the first line of each `old_string`, then every other
+  symbol the edits (applied in memory, in order, `replace_all` included) change or remove; for a
   `Write` over an existing file, the symbols the new content changes or removes. It runs litectx
   **`impact()`** and returns up to 3 results, highest blast radius first, as `additionalContext`
   (callers, ref count, risk; a ⚠️ on HIGH), naming any symbols past its

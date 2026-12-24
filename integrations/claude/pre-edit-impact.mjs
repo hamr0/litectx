@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Optional Claude Code PreToolUse hook (Edit, MultiEdit, Write) — surfaces litectx `impact()` (blast radius + a
-// low/med/high risk bucket) for the symbol being edited, as `additionalContext`. Claude reads it
+// low/med/high risk bucket) for the symbols being edited, as `additionalContext`. Claude reads it
 // together with the edit's result, so after the edit has run, not before it. Edit/MultiEdit: the symbol
-// enclosing each edit. Write over an EXISTING file: the symbols whose definition the new content changes or
-// removes (a few, highest blast radius first). This is the LSP-free replacement for an aurora-LSP pre-edit
+// enclosing the first line of each old_string, then every other symbol the edits (applied in memory, in
+// order) change or remove. Write over an EXISTING file: the symbols whose definition the new content changes
+// or removes. A few are shown, highest blast radius first. This is the LSP-free replacement for an aurora-LSP pre-edit
 // check: same idea (warn about touching a high-fan-in symbol), but the reference count comes from litectx's
 // ripgrep + tree-sitter resolution, no language server.
 //
@@ -71,9 +72,8 @@ const MAX_CANDIDATES = 8; // how many impact() sweeps a Write may trigger (each 
 
 // name → the text a symbol owns (its chunk minus the named chunks nested in it, blank lines aside), so a
 // method edit does not also read as a change to its class. Same-named symbols are pooled: fine for "changed?".
-const regionsOf = async (path, text) => {
+const regionsOf = (text, chunks) => {
   const lines = text.split("\n");
-  const chunks = await symbolsOf(path, text);
   const out = new Map();
   for (const c of chunks) {
     // a bound helper's lines stay in its owner's region too, so changing one reports both
@@ -82,6 +82,36 @@ const regionsOf = async (path, text) => {
     out.set(c.symbol, (out.get(c.symbol) ?? "") + own.join("\n") + "\n");
   }
   return out;
+};
+
+/** the symbols whose own text `next` changes or removes, each with whether `keep` passes one of its chunks */
+const changedSymbols = async (path, text, chunks, next, keep = (_chunk, _side) => true) => {
+  const nextChunks = await symbolsOf(path, next);
+  const after = regionsOf(next, nextChunks);
+  return [...regionsOf(text, chunks)]
+    .filter(([sym, region]) => after.get(sym) !== region)
+    .map(([sym]) => sym)
+    .filter((sym) => chunks.some((c) => c.symbol === sym && keep(c, 0)) || nextChunks.some((c) => c.symbol === sym && keep(c, 1)));
+};
+
+/** does a chunk reach the rewritten lines (old side 0, new side 1)? An edit that breaks the parse can make
+ *  symbols far from it vanish from the chunk list: they are not changed, and are left out */
+const onRewritten = (text, next) => {
+  const [a, b] = [text.split("\n"), next.split("\n")];
+  let head = 0;
+  let tail = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  return (c, side) => c.startLine < [a, b][side].length - tail && c.endLine >= head;
+};
+
+/** the content after the edits, in order; one whose old_string is empty or not found is left out */
+const applyEdits = (text, edits) => {
+  for (const { old_string: from, new_string: to, replace_all: all } of edits) {
+    if (!from || typeof to !== "string" || !text.includes(from)) continue;
+    text = all ? text.split(from).join(to) : text.replace(from, () => to); // literal: `$&` stays `$&`
+  }
+  return text;
 };
 
 let data;
@@ -103,19 +133,23 @@ try {
   bail(); // also a Write that creates a new file: nothing existing to break
 }
 
-// the symbols to assess
+// the symbols to assess, in the order the sweep cap takes them
 const symbols = new Set();
+const direct = new Set(); // on the first line of an old_string: named even when ranked past what is shown
+const chunks = await symbolsOf(file, content);
 if (tool === "Write") {
-  const next = await regionsOf(file, String(ti.content ?? ""));
-  for (const [sym, region] of await regionsOf(file, content)) if (next.get(sym) !== region) symbols.add(sym); // changed or removed
+  for (const sym of await changedSymbols(file, content, chunks, String(ti.content ?? ""))) symbols.add(sym);
 } else {
-  const chunks = await symbolsOf(file, content);
-  const olds = tool === "MultiEdit" ? (ti.edits ?? []).map((e) => e?.old_string ?? "") : [ti.old_string ?? ""];
-  for (const oldStr of olds) {
+  const edits = (tool === "MultiEdit" ? (ti.edits ?? []) : [ti]).map((e) => e ?? {});
+  for (const e of edits) {
+    const oldStr = e.old_string ?? "";
     const at = oldStr ? content.indexOf(oldStr) : 0;
-    if (oldStr && at < 0) continue; // can't locate the edit → don't guess
-    for (const sym of symbolsAt(chunks, oldStr ? content.slice(0, at).split("\n").length - 1 : 0)) symbols.add(sym);
+    if (oldStr && at < 0) continue; // not in the file as it is now (an earlier edit may add it: see below)
+    for (const sym of symbolsAt(chunks, oldStr ? content.slice(0, at).split("\n").length - 1 : 0)) direct.add(sym);
   }
+  for (const sym of direct) symbols.add(sym);
+  const next = applyEdits(content, edits);
+  if (next !== content) for (const sym of await changedSymbols(file, content, chunks, next, onRewritten(content, next))) symbols.add(sym);
 }
 if (!symbols.size) bail();
 
@@ -159,7 +193,7 @@ const describe = (r) => {
 
 const sections = found.slice(0, MAX_SYMBOLS).map(describe);
 // checked, with something to show, but ranked past what is shown
-const rest = found.slice(MAX_SYMBOLS).filter((r) => r.refCount > 0 || r.mentions > 0);
+const rest = found.slice(MAX_SYMBOLS).filter((r) => r.refCount > 0 || r.mentions > 0 || direct.has(r.symbol));
 if (rest.length) {
   sections.push(`⚠ litectx impact — ${rest.length} more checked, not shown: ${list(rest.map((r) => `${r.symbol} (${r.risk.toUpperCase()}, ${r.refCount} refs)`))}. Run impact on them.`);
 }

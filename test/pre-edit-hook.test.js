@@ -220,3 +220,76 @@ test("a corrupt index.db is reported as a failed check, not a crash", async () =
     assert.match(out.additionalContext, /the check failed \(.+\)\. 1 symbol\(s\) not checked: alpha\./);
   });
 });
+
+const named = (root, tool_name, tool_input) => {
+  const msg = run(root, { tool_name, tool_input: { file_path: join(root, "lib.js"), ...tool_input } })?.additionalContext ?? "";
+  return [...msg.matchAll(/impact — '(\w+)'/g)].map((m) => m[1]).sort();
+};
+
+test("Edit: an old_string starting above a function whose body changes reports it", async () => {
+  const lib = ["export function alpha() {", "  return 1;", "}", "", "// about beta", "", "export function beta() {", "  return 2;", "}"];
+  await withFiles({ "lib.js": lib }, async (root) => {
+    const from_blank = { old_string: "\nexport function beta() {\n  return 2;", new_string: "\nexport function beta() {\n  return 9;" };
+    assert.deepEqual(named(root, "Edit", from_blank), ["beta"]);
+    const from_comment = { old_string: "// about beta\n\nexport function beta() {\n  return 2;", new_string: "// about beta\n\nexport function beta() {\n  return 9;" };
+    assert.deepEqual(named(root, "Edit", from_comment), ["beta"]);
+  });
+});
+
+test("Edit: every function an edit spans or replace_all touches is reported", async () => {
+  await withRepo(async (root) => {
+    const span = { old_string: "return 1;\n}\nexport function beta() {\n  return 2;", new_string: "return 7;\n}\nexport function beta() {\n  return 8;" };
+    assert.deepEqual(named(root, "Edit", span), ["alpha", "beta"]);
+    const removed = { old_string: "  return 1;\n}\nexport function beta() {\n  return 2;\n}\n", new_string: "  return 1;\n}\n" };
+    assert.deepEqual(named(root, "Edit", removed), ["alpha", "beta"]);
+    assert.deepEqual(named(root, "Edit", { old_string: "return", new_string: "yield", replace_all: true }), ["alpha", "beta", "gamma"]);
+  });
+});
+
+test("MultiEdit: an old_string that only exists after an earlier edit is applied; a missing one is skipped", async () => {
+  await withRepo(async (root) => {
+    const edits = [
+      { old_string: "return 1;", new_string: "return 100;" },
+      { old_string: "not in the file", new_string: "x" },
+      { old_string: "return 100;\n}\nexport function beta() {\n  return 2;", new_string: "return 100;\n}\nexport function beta() {\n  return 3;" },
+    ];
+    assert.deepEqual(named(root, "MultiEdit", { edits }), ["alpha", "beta"]);
+  });
+});
+
+test("Edit: `$&` in new_string is literal text, not the match", async () => {
+  await withRepo(async (root) => {
+    // taken literally, beta is gone; expanded as a pattern, `$&` would put it back unchanged
+    const old_string = "export function beta() {\n  return 2;\n}";
+    assert.deepEqual(named(root, "Edit", { old_string: "return 1;\n}\n" + old_string, new_string: "return 1;\n}\n// $&\n" }), ["alpha", "beta"]);
+  });
+});
+
+test("Edit: one function reports only itself, and top-level code between functions stays quiet", async () => {
+  const lib = ["export function alpha() {", "  return 1;", "}", "", "console.log(1);", "", "export function beta() {", "  return 2;", "}"];
+  await withFiles({ "lib.js": lib }, async (root) => {
+    assert.deepEqual(named(root, "Edit", { old_string: "return 1;", new_string: "return 9;" }), ["alpha"]);
+    assert.equal(run(root, { tool_name: "Edit", tool_input: { file_path: join(root, "lib.js"), old_string: "console.log(1);", new_string: "console.log(2);" } }), null);
+  });
+});
+
+test("Edit: a result that no longer parses does not report the whole file", async () => {
+  const lib = ["def alpha():", "    return 1", "", "def beta():", "    return 2", "", "def gamma():", "    return 3"];
+  // the unclosed bracket swallows beta and gamma: the chunker no longer sees them
+  await withFiles({ "lib.py": lib }, async (root) => {
+    const tool_input = { file_path: join(root, "lib.py"), old_string: "return 1", new_string: "return (" };
+    const msg = run(root, { tool_name: "Edit", tool_input }).additionalContext;
+    assert.match(msg, /'alpha' risk:/);
+    assert.doesNotMatch(msg, /beta|gamma/);
+  });
+});
+
+test("Edit: a symbol on the old_string's first line is still named when four others outrank it", async () => {
+  const names = Array.from({ length: 5 }, (_, i) => `fn${i}`);
+  const lib = names.flatMap((n, i) => [`export function ${n}() {`, `  return ${i};`, "}"]);
+  const use = [`import { ${names.slice(1)} } from "./lib.js";`, ...names.slice(1).flatMap((n) => [`${n}();`, `${n}();`])];
+  await withFiles({ "lib.js": lib, "use.js": use }, async (root) => {
+    const tool_input = { file_path: join(root, "lib.js"), old_string: lib.join("\n"), new_string: lib.join("\n").replace(/return (\d);/g, "return $1 + 1;") };
+    assert.match(run(root, { tool_name: "Edit", tool_input }).additionalContext, /more checked, not shown: .*fn0 \(LOW, 0 refs\)/);
+  });
+});
